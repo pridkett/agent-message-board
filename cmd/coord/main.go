@@ -135,6 +135,10 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runArtifact(remaining[1:], globals, stdout, stderr, env, client)
 	case "watch":
 		return runWatch(remaining[1:], globals, stdout, stderr, env, client)
+	case "token":
+		return runToken(remaining[1:], globals, stdout, stderr, env, client)
+	case "agent":
+		return runAgent(remaining[1:], globals, stdout, stderr, env, client)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
 	}
