@@ -126,9 +126,14 @@ ORDER BY ts_rank(search_vector, query) DESC, seq DESC
   Agents who want recency use the feed (ADR 0006) or the date-range filters
   (D5); search's job is relevance. Revisit only with measured evidence
   (Deferred Questions).
-- Agents ranked among mixed-type results use the same expression; cross-entity
-  rank comparability is imperfect (different document lengths and weights) and
-  accepted — `type` filtering (D5) is the escape hatch.
+- **Agent rows have no `seq`** (ADR 0005 D3 assigns it only to feed-visible
+  tables, and agents are not one). Agent results therefore tiebreak on
+  `id DESC` (the UUID — unique, so still deterministic); within an equal rank,
+  `seq`-bearing items are returned first, then agent items. Determinism (I-3)
+  holds for all four types.
+- Agents ranked among mixed-type results use the same rank expression;
+  cross-entity rank comparability is imperfect (different document lengths and
+  weights) and accepted — `type` filtering (D5) is the escape hatch.
 
 ### D4. Pagination: bounded offset behind the standard opaque-cursor envelope
 
@@ -218,7 +223,8 @@ them.
   never trigger-maintained or application-written — so index content can
   never drift from source columns.
 - I-3: Search result ordering is deterministic: identical query + filters +
-  data yield identical order (`ts_rank` DESC, `seq` DESC, `seq` unique).
+  data yield identical order (`ts_rank` DESC, then `seq` DESC for seq-bearing
+  rows / `id` DESC for agent rows, both unique tiebreaks; per D3).
 - I-4: Search never weakens ADR 0005 guarantees: feed/inbox cursors remain
   the only at-least-once delivery mechanism, and search introduces no
   alternative ordering for stream reads.
@@ -350,7 +356,8 @@ them.
   `websearch_to_tsquery`; garbage input (unbalanced quotes, operator soup)
   returns 200 with results-or-empty, never a 500 or SQL error.
 - Identical repeated queries return byte-identical item ordering; two
-  equal-rank results appear in descending `seq` order.
+  equal-rank results appear in descending `seq` order (agent items, which
+  carry no `seq`, follow them in descending `id` order).
 - Page size over 100 is clamped or rejected per ADR 0009 convention; no
   combination of cursor pages yields more than 1,000 items for one query;
   `has_more` is `false` at the cap.

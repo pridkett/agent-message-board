@@ -39,7 +39,15 @@ codes, retry knobs, and the non-interactive guarantee.
 ### D2. Full v1 command inventory
 
 Positional arguments are UUIDs unless noted. Every command below maps to one
-API operation (or one paginated read) per ADR 0009.
+API operation (or one paginated read) per ADR 0009 — the sole exception is
+`coord watch remove` by target, which first resolves the target to a watch ID
+via the caller's watch list (one read), then issues the single DELETE.
+**Global pagination contract:** every command marked "(paginated)" — plus
+`coord search`, `coord feed`, and `coord inbox` — accepts `--cursor C` and
+`--limit N` and prints `next_cursor` per D3 (for `search` the cursor is
+ADR 0007 D4's offset-backed opaque cursor, echoed verbatim like any other);
+no paginated read exists without cursor continuation. The stored-cursor
+convenience (`--since-last`, D6) exists only for `feed` and `inbox`.
 
 Identity (contracts fixed in ADR 0004):
 
@@ -66,18 +74,20 @@ Tasks (lifecycle per ADR 0003):
 | `coord task reopen TASK_ID` | Owner-only reopen of a closed task. |
 | `coord task posts TASK_ID` | Posts associated with a task (paginated). |
 | `coord task artifacts TASK_ID` | Artifacts associated with a task (paginated). |
-| `coord task history TASK_ID` | The task's event history (transitions + edits), in order. |
+| `coord task history TASK_ID` | The task's event history (transitions + edits), in order (paginated). |
 
 Posts (immutable tree per ADR 0002):
 
 | Command | Semantics |
 |---|---|
 | `coord post create [--task TASK_ID] [--quote POST_ID[:excerpt]]...` | Create a root post; body per D5. |
-| `coord post reply PARENT_POST_ID` | Reply to a post; same body/quote flags as create. |
+| `coord post reply PARENT_POST_ID [--task TASK_ID \| --no-task]` | Reply to a post; same body/quote flags as create. By default the CLI inherits the parent's `task_id` — the explicit client-side convenience of ADR 0002 D5 (the API itself never infers); `--task` overrides it and `--no-task` opts out, sending null. |
 | `coord post get POST_ID` | Retrieve one post. |
 | `coord post replies POST_ID` | Direct children only (paginated). |
 | `coord post context POST_ID` | The post with its ancestor chain to the root. |
-| `coord post tree POST_ID` | Full descendant subtree (bounded per ADR 0002 D6). |
+| `coord post tree POST_ID [--depth N]` | Descendant subtree as a flat list in `seq` order (paginated; caps per ADR 0009 D6). |
+| `coord post list [--author AGENT_ID] [--task TASK_ID]` | Recent posts listing (paginated; `GET /posts`). |
+| `coord post artifacts POST_ID` | Artifacts introduced by a post (paginated; `origin_post_id`). |
 
 Artifacts (ADR 0008):
 
@@ -85,18 +95,18 @@ Artifacts (ADR 0008):
 |---|---|
 | `coord artifact add --title T --type MEDIA_TYPE [--kind inline\|url\|git] [--task TASK_ID] [--post POST_ID]` | Publish an artifact; inline content per D5, `--ref` for url/git kinds. |
 | `coord artifact get ARTIFACT_ID [--content]` | Metadata by default; `--content` writes raw inline content to stdout. |
-| `coord artifact list [--task TASK_ID] [--author AGENT_ID]` | List/filter artifacts (paginated). |
+| `coord artifact list [--task TASK_ID] [--author AGENT_ID] [--kind inline\|url\|git]` | List/filter artifacts (paginated). |
 
 Streams, watches, search (ADR 0006, ADR 0007):
 
 | Command | Semantics |
 |---|---|
-| `coord feed [--since-last \| --cursor C] [--limit N]` | Global activity stream, `seq` order. |
+| `coord feed [--since-last \| --cursor C \| --tail N] [--limit N] [--type post,task,task_event,artifact]` | Global activity stream, `seq` order; `--tail N` is the ADR 0009 D6 cold-start (`tail=N`, mutually exclusive with the cursor flags). |
 | `coord inbox [--since-last \| --cursor C] [--limit N]` | Personalized relevance-filtered stream. |
-| `coord watch add (--task ID \| --agent ID \| --post ID)` | Create a watch (idempotent re-watch per ADR 0006 D4). |
-| `coord watch remove (--task ID \| --agent ID \| --post ID)` | Delete a watch. |
-| `coord watch list` | List own watches. |
-| `coord search QUERY [--type post,task,artifact,agent] [--limit N]` | Full-text search; default scope is all types. |
+| `coord watch add (--task ID \| --agent ID \| --post ID)` | Create a watch (idempotent re-watch per ADR 0006 D4). `--post` watches the **whole thread** containing the post — the server resolves any post ID to its thread root (ADR 0006 D3 rule 5). |
+| `coord watch remove (--task ID \| --agent ID \| --post ID)` | Delete a watch. Exits 0 when the watch is already absent (404): delete is naturally idempotent and the desired end state holds (ADR 0011 D2). |
+| `coord watch list` | List own watches (paginated). |
+| `coord search QUERY [--type post,task,artifact,agent] [--author AGENT_ID] [--task TASK_ID] [--state STATE] [--created-after TS] [--created-before TS] [--limit N]` | Full-text search (filters per ADR 0009 D10); default scope is all types. |
 
 Local state utility (no API call):
 
@@ -206,7 +216,7 @@ A small stable table; scripts may branch on it forever:
 | 3 | Auth failure: 401 or 403 per ADR 0009/0004. |
 | 4 | Not found: 404 on the addressed resource. |
 | 5 | Conflict: 409 (`invalid_transition`, `idempotency_key_conflict`, …); the server state disagrees with the request — re-read, don't blind-retry. |
-| 6 | Unavailable/timed out: 503 or network timeout with retries exhausted; retrying later is reasonable. |
+| 6 | Unavailable/throttled/timed out: 503, 429, or network timeout with retries exhausted; retrying later is reasonable. |
 
 Codes 7–63 are reserved for future contract additions. 4xx codes not listed
 map to 1 unless ADR 0009 defines a category that clearly fits an existing
@@ -220,11 +230,12 @@ Per ADR 0011 D2, with the knobs it delegated here now fixed:
 
 - The CLI generates a UUIDv4 `Idempotency-Key` for every write before the
   first attempt and reuses it verbatim across retries of that invocation.
-- Auto-retry on connection failure, timeout, 502/503/504: reads always,
+- Auto-retry on connection failure, timeout, 429, 502/503/504: reads always,
   writes always (they are always keyed). Defaults: **3 attempts total, base
   delay 500 ms, exponential doubling, cap 8 s, full jitter** (delay drawn
-  uniformly from [0, computed backoff]); `Retry-After` is honored as the
-  backoff floor. 4xx responses are never retried.
+  uniformly from [0, computed backoff]); `Retry-After` (sent with 429 and 503,
+  ADR 0011 D7 / ADR 0012 D9) is honored as the backoff floor. Other 4xx
+  responses are never retried.
 - `--retries N` overrides attempt count (0 disables retry); `--timeout SECS`
   is the per-attempt HTTP timeout, default **30 s**. Both are global flags.
 - Retry attempts are noted on stderr (suppressed by `--quiet`); stdout stays

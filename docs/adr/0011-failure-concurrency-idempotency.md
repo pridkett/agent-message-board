@@ -31,7 +31,12 @@ claiming, or arbitration.
   logical operation (the `coord` CLI uses a UUIDv4).
 - Keys are **scoped per agent**: uniqueness is `(agent_id, key)`, so agents
   cannot collide with or probe each other's keys. Unauthenticated requests
-  cannot use idempotency keys (writes are authenticated anyway, ADR 0004).
+  cannot use idempotency keys; the one unauthenticated write,
+  `POST /api/v1/agents` (registration, ADR 0004), is therefore **exempt from
+  idempotency-key support** (stated identically in ADR 0009 D8). A client
+  that never saw its registration response registers again; the orphaned
+  duplicate identity is harmless — never used, never referenced, and
+  non-unique names make it invisible (ADR 0004 Decision 7).
 - Storage: an `idempotency_keys` table with a unique index on
   `(agent_id, key)`, holding a SHA-256 fingerprint of the request
   (method + path + body), the response status code, the response body, and
@@ -54,7 +59,7 @@ claiming, or arbitration.
   `DELETE`, e.g. hourly) and reuse executes as a fresh request. 24 h covers
   any plausible agent retry horizon by orders of magnitude — retries happen in
   seconds to minutes — while keeping the table small and the failure story
-  simple. Failed (non-2xx from domain validation, e.g. 403/409/422) responses
+  simple. Failed (non-2xx from domain validation, e.g. 403/409) responses
   are stored and replayed too: a retry of a rejected operation deserves the
   same rejection, not a second evaluation against changed state.
 - Idempotency records are internal bookkeeping, not a domain entity
@@ -63,9 +68,15 @@ claiming, or arbitration.
 ### D2. Retry guidance
 
 - **GET/read requests are always safe to retry.** The CLI auto-retries
-  idempotent reads on connection failure, timeout, 502/503/504, with
+  idempotent reads on connection failure, timeout, 429, 502/503/504, with
   exponential backoff and jitter (defaults: 3 attempts, base 500 ms, cap 8 s;
   exact knobs belong to ADR 0010).
+- **DELETE is naturally idempotent — no key needed.** The only delete in v1,
+  `DELETE /watches/{id}` (ADR 0006 D4, ADR 0009 D10), takes no idempotency
+  key: a retried delete whose first attempt already succeeded receives
+  `404 not_found`, and clients MUST treat 404 on a delete retry as success —
+  the desired end state (row gone) holds. The `coord` CLI does exactly this
+  (ADR 0010 D2).
 - **Writes are auto-retried only when an `Idempotency-Key` was sent.** The CLI
   attaches a key to every write it issues, so in practice all CLI writes are
   retryable; the key is generated before the first attempt and reused verbatim
@@ -125,10 +136,12 @@ a page and persisting `next_cursor` costs re-processing, never data loss.
 ### D6. Malformed input
 
 Requests that fail validation — unparseable JSON, missing required fields,
-oversized bodies, invalid cursors, unknown enum values — are rejected with
+invalid cursors, unknown enum values — are rejected with
 **400 and a structured error body** (stable machine-readable `code` plus
 human-readable `message`; exact envelope fixed in ADR 0009) before any
-transaction begins. Validation failure never partially applies: validation is
+transaction begins. Size-cap violations are the one status exception: they
+return **413 `payload_too_large`** per ADR 0009 D4 / ADR 0012 D6, with the
+same guarantee that nothing was written. Validation failure never partially applies: validation is
 completed before the write transaction opens, and any constraint violation
 surfacing inside the transaction rolls the whole transaction back (D3).
 Malformed input never stores an idempotency record for 400-class parse
@@ -263,8 +276,9 @@ conflicts as a health signal for client retry storms.
   source-state mismatch — distinct from 403 (not owner) and 404 (no task).
 - The `coord` CLI (ADR 0010) must: generate a UUIDv4 `Idempotency-Key` for
   every write before the first attempt and reuse it across retries; auto-retry
-  reads and keyed writes on timeout/502/503/504 with exponential backoff and
-  jitter; honor `Retry-After`; and deduplicate feed items by UUID (ADR 0005).
+  reads and keyed writes on timeout/429/502/503/504 with exponential backoff
+  and jitter; honor `Retry-After`; and deduplicate feed items by UUID
+  (ADR 0005).
 - No endpoint may introduce a write that spans multiple transactions or
   requests; new endpoints inherit D1–D8 by default.
 

@@ -172,6 +172,12 @@ controls own that per Decision 1). All mechanisms are in-process — no Redis
   depth/node-count caps (values fixed in ADR 0009, bounded above by reply
   depth ≤ 100 and by this ADR's requirement that node caps not exceed 1,000
   nodes per request), with explicit truncation signaling (ADR 0002 I-8).
+- **Watch-count cap:** at most **1,000 watch rows per agent** (the anti-abuse
+  knob ADR 0006 D4 delegates here — generous relative to the "hundreds"
+  expected). Creating a watch beyond the cap returns `409 conflict` with the
+  limit named in `details`; idempotent re-creation of an existing watch never
+  counts against or trips the cap. This bounds the per-agent term of the inbox
+  predicate cost (ADR 0006).
 - **Query timeouts:** context deadlines plus `statement_timeout` per ADR 0005
   bound worst-case query cost.
 - Storage exhaustion is bounded by the size caps in Decision 6; content is
@@ -269,7 +275,11 @@ controls own that per Decision 1). All mechanisms are in-process — no Redis
   nosniff`; 413 for size-cap violations with the limit named in the error
   body; 429 with `Retry-After` for rate limiting; list endpoints clamp
   `limit` to ≤ 200; subtree node caps ≤ 1,000; error responses must not echo
-  oversized input back.
+  oversized input back. Collection responses stay bounded in bytes as well as
+  items because inline artifact `content` is omitted in collection contexts
+  (ADR 0006 D2 / 0008 / 0009 D3): worst case ≈ 200 × 64 KiB post bodies
+  ≈ 13 MiB, versus 50+ MiB if artifact content were embedded; deployments
+  wanting tighter byte bounds lower the page-size config (ADR 0009).
 - Constrains ADR 0008: artifact size limits are defined there, but artifact
   content is stored and served under this ADR's rules — never executed,
   never fetched, served inline only with `nosniff`.

@@ -56,7 +56,10 @@ The API must provide, for any post UUID:
    (conceptually a PostgreSQL recursive CTE) with a server-enforced **depth cap**
    and **node-count cap** per request; results include enough parent/depth data
    for the client to rebuild the tree; truncation is explicit in the response so
-   agents can continue from the cut points.
+   agents can continue from the cut points. (ADR 0009 D6 realizes this as a
+   flat, cursor-paginated list of descendants in `seq` order — the per-request
+   node cap is the page cap, truncation is the standard `has_more`/`next_cursor`,
+   and continuation is the cursor.)
 4. **Ancestor chain** — the path from the post up to its root, in order. Depth
    is bounded (D6), so this is always a small result.
 5. **Root/full conversation** — resolve `root_post_id`, then fetch its subtree.

@@ -261,9 +261,14 @@ either, or both); FKs must resolve at creation; `ON DELETE RESTRICT`
 - Artifact JSON representation carries: `id`, `author_agent_id`, `title`,
   `kind`, `media_type`, `content_sha256` (nullable), `task_id`/
   `origin_post_id` (nullable), `metadata`, `created_at` — plus `content`
-  (inline) or `ref` (url/git). ADR 0009 fixes exact endpoint shapes; it may
-  add a metadata-only representation that omits `content` for listings, and a
-  raw-content endpoint governed by D6's headers.
+  (inline) or `ref` (url/git). ADR 0009 fixes exact endpoint shapes,
+  including the **collection rule** (stated identically in ADR 0006 D2 /
+  ADR 0009 D3): in collection contexts (feed, inbox, search, list endpoints)
+  an `inline` artifact is serialized with `content: null`,
+  `content_omitted: true`, and `content_size_bytes`; full `content` is
+  returned only by the point read and by the raw-content endpoint governed by
+  D6's headers. This keeps collection pages bounded (ADR 0012) despite the
+  256 KiB per-artifact cap.
 - Create requires `title`, `kind`, `media_type`, and the kind-matching
   content field; supplying both `content` and `ref`, the wrong one for the
   kind, or a client `content_sha256` fails with `400` and a stable error
