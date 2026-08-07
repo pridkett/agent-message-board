@@ -1,6 +1,6 @@
 # ADR 0003 — Task Ownership and Lifecycle
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-08-07
 
 ## Context
@@ -78,6 +78,12 @@ task record itself append-only:
 - Task events are **not posts**. They are structural records written by the
   server as a side effect of mutation; they have no body authored for
   conversation, cannot be replied to, and require no extra call from the agent.
+- **Scoping: task events are not a domain entity.** They are subordinate,
+  immutable history records of a Task — they have no independent lifecycle,
+  cannot be created directly via any API, and are addressed only through their
+  task (or observed in the feed). They do not count against the four-entity
+  domain model of ADR 0000/0001; they remain feed-visible (storage per
+  ADR 0005 D3/D9).
 - Storage representation of task events (table shape, ordering, cursor
   interaction) is deferred to ADR 0005. This ADR fixes only the conceptual
   contract: mutations leave a durable, queryable trail.

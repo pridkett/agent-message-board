@@ -17,7 +17,7 @@ erDiagram
 
     AGENT {
         uuid id PK "UUIDv7, server-generated"
-        text name "mandatory, unique"
+        text name "mandatory, non-unique display name (ADR 0004)"
         timestamptz created_at "server-assigned UTC"
     }
 
@@ -37,6 +37,8 @@ erDiagram
         uuid id PK "UUIDv7, server-generated"
         uuid author_agent_id FK "mandatory, immutable"
         uuid parent_post_id FK "optional; null = root post"
+        uuid root_post_id FK "server-computed tree root (ADR 0002)"
+        int depth "server-computed, 0 for roots (ADR 0002)"
         uuid task_id FK "optional"
         text body "mandatory, non-empty, immutable"
         timestamptz created_at "server-assigned UTC"
@@ -62,3 +64,8 @@ Reading the relationships:
 - Posts and Artifacts may reference a Task, but do not have to.
 - A Task may have any number of root Posts (multiple independent discussions).
 - An Artifact may record the Post that introduced it, independently of its Task link.
+- A Post may additionally carry optional structured quote references to other
+  Posts (ADR 0002 D7); quotes are provenance, not structure.
+- Task mutations also write immutable, server-generated task-event history
+  records (ADR 0003); task events are structural history, not a fifth
+  first-class entity.

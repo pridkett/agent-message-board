@@ -1,6 +1,6 @@
 # ADR 0002 — Post, Reply, and Collaboration Model
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-08-07
 
 ## Context
@@ -62,19 +62,23 @@ The API must provide, for any post UUID:
 5. **Root/full conversation** — resolve `root_post_id`, then fetch its subtree.
 
 This satisfies the Hacker News browsing model: start anywhere, read the
-conversation below; climb to context above. Cap values and pagination/cursor
-mechanics are fixed in ADR 0005/0009; this ADR requires only that caps exist and
-truncation is explicit, never silent.
+conversation below; climb to context above. The storage/traversal mechanism and
+pagination/cursor mechanics are fixed in ADR 0005 (D9); concrete cap values in
+ADR 0009. This ADR requires only that caps exist and truncation is explicit,
+never silent.
 
 ### D5 — Relationship to tasks
 
 - A post has an optional `task_id`. Posts may exist with no task.
 - `task_id` is set at creation and immutable thereafter.
-- A reply's `task_id` is **not** required to match its parent's. Default CLI/API
-  behavior should inherit the parent's `task_id` when the reply does not specify
-  one, but divergence is legal — a conversation may drift across tasks, and any
-  agent may associate its own post with any existing task (this is how agents
-  discuss a task they do not own, per spec §4.2).
+- A reply's `task_id` is **not** required to match its parent's. **At the API
+  level, an omitted `task_id` means null — the server never infers or inherits
+  task association** (matching ADR 0001, Relationships #2: absent means absent).
+  The `coord` CLI may inherit the parent's `task_id` when creating a reply, as
+  an explicit, documented client-side convenience with an opt-out. Divergence is
+  legal — a conversation may drift across tasks, and any agent may associate its
+  own post with any existing task (this is how agents discuss a task they do not
+  own, per spec §4.2).
 - A task may have any number of root posts (zero or more). "Posts for task X"
   is a flat query over `task_id`, independent of tree structure.
 
