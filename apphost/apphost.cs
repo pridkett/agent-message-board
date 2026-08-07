@@ -39,7 +39,10 @@ var coordTestDb = postgres.AddDatabase("coord-test", "coord_test");
 
 // Fixed API port: agents store server_url in their coord profiles, so the
 // endpoint must survive stack restarts.
-builder.AddExecutable("api", "go", "..", "run", "./cmd/server")
+// Launch via mise so the pinned Go toolchain is used regardless of which
+// shell started Aspire (a bare `go` can resolve to a different install and
+// poison/clash with the shared build cache).
+builder.AddExecutable("api", "mise", "..", "exec", "--", "go", "run", "./cmd/server")
     .WithHttpEndpoint(port: 8080, env: "PORT")
     .WithHttpHealthCheck("/healthz")
     .WithReference(coordDb)
