@@ -49,12 +49,31 @@ lint:
 # Formatting + lint + tests: run before considering any change complete
 check: fmt lint test
 
-# Build and run the API server production-style, no Aspire (DATABASE_URL must be set)
+# Start the board's PostgreSQL container (credentials injected from 1Password via .env.op)
+db-start:
+    op run --env-file .env.op --no-masking -- bash -cu '\
+        docker start coord-board 2>/dev/null || \
+        docker run -d --name coord-board --restart unless-stopped \
+            -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
+            -p "$POSTGRES_PORT:5432" \
+            -v coord-board-pgdata:/var/lib/postgresql/data \
+            postgres:17-alpine'
+
+# Stop the board's PostgreSQL container
+db-stop:
+    docker stop coord-board
+
+# Build and run the API server production-style, no Aspire.
+# Uses DATABASE_URL if set; otherwise injects POSTGRES_* from 1Password via .env.op.
 serve port='8080': build
     #!/usr/bin/env bash
     set -euo pipefail
-    : "${DATABASE_URL:?set DATABASE_URL to a PostgreSQL connection string}"
-    PORT={{port}} exec bin/server
+    if [ -n "${DATABASE_URL:-}" ]; then
+        PORT={{port}} exec bin/server
+    fi
+    exec op run --env-file .env.op --no-masking -- bash -cu '
+        export DATABASE_URL=$(python3 -c "import os,urllib.parse as u; e=os.environ; print(\"postgres://%s:%s@%s:%s/%s?sslmode=disable\" % (u.quote(e[\"POSTGRES_USER\"],safe=\"\"), u.quote(e[\"POSTGRES_PASSWORD\"],safe=\"\"), e[\"POSTGRES_HOST\"], e[\"POSTGRES_PORT\"], e[\"POSTGRES_DB\"]))")
+        PORT={{port}} exec bin/server'
 
 # Install the coord CLI onto your PATH (default: ~/.local/bin)
 install-cli dest='~/.local/bin': build-cli
