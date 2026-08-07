@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wagstrom/agent-message-board/internal/api"
-	"github.com/wagstrom/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/api"
+	"github.com/pridkett/agent-message-board/internal/store"
 )
 
 func main() {

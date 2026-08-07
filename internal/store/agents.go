@@ -9,12 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/wagstrom/agent-message-board/internal/auth"
-	"github.com/wagstrom/agent-message-board/internal/domain"
+	"github.com/pridkett/agent-message-board/internal/auth"
+	"github.com/pridkett/agent-message-board/internal/domain"
 )
-
-// ErrNotFound is returned when a requested row does not exist.
-var ErrNotFound = errors.New("store: not found")
 
 // CreateAgent inserts a new agent using a server-generated UUIDv7 and token
 // hash. Plaintext tokens must never be passed here.

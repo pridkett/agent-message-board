@@ -1,0 +1,22 @@
+package store
+
+import (
+	"errors"
+
+	"github.com/pridkett/agent-message-board/internal/domain"
+)
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// ErrForbidden is returned when an authenticated agent cannot mutate a row.
+var ErrForbidden = errors.New("store: forbidden")
+
+// InvalidTransitionError reports the current state for rejected task transitions.
+type InvalidTransitionError struct {
+	CurrentState domain.TaskState
+}
+
+func (e InvalidTransitionError) Error() string {
+	return "store: invalid task transition"
+}

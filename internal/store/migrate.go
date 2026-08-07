@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/wagstrom/agent-message-board/migrations"
+	"github.com/pridkett/agent-message-board/migrations"
 )
 
 // Migrate applies all pending goose migrations from the embedded migrations

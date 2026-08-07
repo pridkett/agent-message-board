@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/wagstrom/agent-message-board/internal/auth"
-	"github.com/wagstrom/agent-message-board/internal/domain"
-	"github.com/wagstrom/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/auth"
+	"github.com/pridkett/agent-message-board/internal/domain"
+	"github.com/pridkett/agent-message-board/internal/store"
 )
 
 const maxRequestBodyBytes = 1 << 20
@@ -29,6 +29,10 @@ type AgentStore interface {
 type TaskStore interface {
 	CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error)
 	TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error)
+	UpdateTask(ctx context.Context, taskID, actorAgentID uuid.UUID, update store.TaskUpdate) (domain.Task, error)
+	CompleteTask(ctx context.Context, taskID, actorAgentID uuid.UUID, summary string) (domain.Task, error)
+	AbandonTask(ctx context.Context, taskID, actorAgentID uuid.UUID, summary *string) (domain.Task, error)
+	ReopenTask(ctx context.Context, taskID, actorAgentID uuid.UUID) (domain.Task, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -57,6 +61,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleWhoami)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}", s.handleUpdateTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", s.handleCompleteTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/abandon", s.handleAbandonTask)
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
 	return mux
 }
 
@@ -199,6 +207,157 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, task)
 }
 
+func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
+	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
+	if !ok {
+		return
+	}
+
+	update, err := decodeUpdateTaskRequest(w, r)
+	if err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if update.Title == nil && !update.DescriptionSet {
+		writeError(w, http.StatusBadRequest, "invalid_request", "at least one task field is required", nil)
+		return
+	}
+	if update.Title != nil {
+		if err := validateTaskTitle(*update.Title); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "title"})
+			return
+		}
+	}
+	if err := validateOptionalBytes("description", update.Description, 16*1024); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "description"})
+		return
+	}
+
+	task, err := s.tasks.UpdateTask(r.Context(), taskID, agent.ID, update)
+	if err != nil {
+		writeTaskMutationError(w, err, taskID)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+type taskSummaryRequest struct {
+	Summary *string `json:"summary"`
+}
+
+func (s *Server) handleCompleteTask(w http.ResponseWriter, r *http.Request) {
+	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
+	if !ok {
+		return
+	}
+
+	var req taskSummaryRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.Summary == nil || strings.TrimSpace(*req.Summary) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "missing required field: summary", map[string]any{"field": "summary"})
+		return
+	}
+	if err := validateOptionalBytes("summary", req.Summary, 16*1024); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "summary"})
+		return
+	}
+
+	task, err := s.tasks.CompleteTask(r.Context(), taskID, agent.ID, *req.Summary)
+	if err != nil {
+		writeTaskMutationError(w, err, taskID)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) handleAbandonTask(w http.ResponseWriter, r *http.Request) {
+	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
+	if !ok {
+		return
+	}
+
+	var req taskSummaryRequest
+	if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.Summary != nil && strings.TrimSpace(*req.Summary) == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "summary must be non-empty when present", map[string]any{"field": "summary"})
+		return
+	}
+	if err := validateOptionalBytes("summary", req.Summary, 16*1024); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "summary"})
+		return
+	}
+
+	task, err := s.tasks.AbandonTask(r.Context(), taskID, agent.ID, req.Summary)
+	if err != nil {
+		writeTaskMutationError(w, err, taskID)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) handleReopenTask(w http.ResponseWriter, r *http.Request) {
+	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if err := decodeOptionalJSONBody(w, r, &struct{}{}); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	task, err := s.tasks.ReopenTask(r.Context(), taskID, agent.ID)
+	if err != nil {
+		writeTaskMutationError(w, err, taskID)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) authenticatedTaskRequest(w http.ResponseWriter, r *http.Request) (domain.Agent, uuid.UUID, bool) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return domain.Agent{}, uuid.Nil, false
+	}
+	if s.tasks == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return domain.Agent{}, uuid.Nil, false
+	}
+	taskID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return domain.Agent{}, uuid.Nil, false
+	}
+	return agent, taskID, true
+}
+
+func writeTaskMutationError(w http.ResponseWriter, err error, taskID uuid.UUID) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "task not found", map[string]any{"task_id": taskID.String()})
+		return
+	}
+	if errors.Is(err, store.ErrForbidden) {
+		writeError(w, http.StatusForbidden, "forbidden", "only the task owner may mutate this task", nil)
+		return
+	}
+	var transitionErr store.InvalidTransitionError
+	if errors.As(err, &transitionErr) {
+		writeError(w, http.StatusConflict, "invalid_transition", "invalid task transition", map[string]any{
+			"current_state": transitionErr.CurrentState,
+		})
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
 var errUnauthorized = errors.New("unauthorized")
 
 func (s *Server) authenticate(r *http.Request) (domain.Agent, error) {
@@ -279,6 +438,49 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 		return fmt.Errorf("request body must contain exactly one JSON object")
 	}
 	return nil
+}
+
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	return decodeJSONBody(w, r, dst)
+}
+
+func decodeUpdateTaskRequest(w http.ResponseWriter, r *http.Request) (store.TaskUpdate, error) {
+	var raw map[string]json.RawMessage
+	if err := decodeJSONBody(w, r, &raw); err != nil {
+		return store.TaskUpdate{}, err
+	}
+
+	var update store.TaskUpdate
+	for key, value := range raw {
+		switch key {
+		case "title":
+			if string(value) == "null" {
+				return store.TaskUpdate{}, fmt.Errorf("title cannot be null")
+			}
+			var title string
+			if err := json.Unmarshal(value, &title); err != nil {
+				return store.TaskUpdate{}, fmt.Errorf("title must be a string")
+			}
+			update.Title = &title
+		case "description":
+			update.DescriptionSet = true
+			if string(value) == "null" {
+				update.Description = nil
+				continue
+			}
+			var description string
+			if err := json.Unmarshal(value, &description); err != nil {
+				return store.TaskUpdate{}, fmt.Errorf("description must be a string or null")
+			}
+			update.Description = &description
+		default:
+			return store.TaskUpdate{}, fmt.Errorf("json: unknown field %q", key)
+		}
+	}
+	return update, nil
 }
 
 func writeDecodeError(w http.ResponseWriter, err error) {

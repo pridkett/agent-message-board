@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wagstrom/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/store"
 )
 
 func testStore(t *testing.T) *store.Store {

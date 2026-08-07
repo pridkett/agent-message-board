@@ -1,4 +1,4 @@
-module github.com/wagstrom/agent-message-board
+module github.com/pridkett/agent-message-board
 
 go 1.26.4
 

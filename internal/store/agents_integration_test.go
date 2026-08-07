@@ -7,8 +7,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wagstrom/agent-message-board/internal/auth"
-	"github.com/wagstrom/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/auth"
+	"github.com/pridkett/agent-message-board/internal/domain"
+	"github.com/pridkett/agent-message-board/internal/store"
 )
 
 func TestAgentStoreIntegration(t *testing.T) {
@@ -64,4 +65,71 @@ func TestAgentStoreIntegration(t *testing.T) {
 	if gotTask.ID != task.ID || gotTask.Title != task.Title {
 		t.Fatalf("got task = %+v, want %+v", gotTask, task)
 	}
+
+	newDescription := "Use opaque seq cursors."
+	updated, err := s.UpdateTask(ctx, task.ID, agentA.ID, store.TaskUpdate{
+		Title:          ptr("Migrate feed pagination to opaque cursors"),
+		Description:    &newDescription,
+		DescriptionSet: true,
+	})
+	if err != nil {
+		t.Fatalf("update task: %v", err)
+	}
+	if updated.Title != "Migrate feed pagination to opaque cursors" {
+		t.Fatalf("updated title = %q", updated.Title)
+	}
+
+	if _, err := s.UpdateTask(ctx, task.ID, agentB.ID, store.TaskUpdate{Title: ptr("other")}); !errors.Is(err, store.ErrForbidden) {
+		t.Fatalf("non-owner update error = %v, want ErrForbidden", err)
+	}
+
+	summary := "Cursor migration finished."
+	completed, err := s.CompleteTask(ctx, task.ID, agentA.ID, summary)
+	if err != nil {
+		t.Fatalf("complete task: %v", err)
+	}
+	if completed.State != domain.TaskStateCompleted || completed.CompletionSummary == nil || *completed.CompletionSummary != summary {
+		t.Fatalf("completed task = %+v", completed)
+	}
+	if completed.ClosedAt == nil {
+		t.Fatal("completed task closed_at is nil")
+	}
+
+	if _, err := s.CompleteTask(ctx, task.ID, agentA.ID, "again"); err == nil {
+		t.Fatal("second complete succeeded, want invalid transition")
+	} else {
+		var transitionErr store.InvalidTransitionError
+		if !errors.As(err, &transitionErr) || transitionErr.CurrentState != domain.TaskStateCompleted {
+			t.Fatalf("second complete error = %v, want completed InvalidTransitionError", err)
+		}
+	}
+
+	reopened, err := s.ReopenTask(ctx, task.ID, agentA.ID)
+	if err != nil {
+		t.Fatalf("reopen task: %v", err)
+	}
+	if reopened.State != domain.TaskStateActive || reopened.CompletionSummary != nil || reopened.ClosedAt != nil {
+		t.Fatalf("reopened task = %+v", reopened)
+	}
+
+	events, err := s.TaskEvents(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("task events: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("event count = %d, want 3: %+v", len(events), events)
+	}
+	if events[0].Kind != domain.TaskEventEdited {
+		t.Fatalf("first event kind = %q, want edited", events[0].Kind)
+	}
+	if events[1].Kind != domain.TaskEventCompleted || events[1].OldState == nil || *events[1].OldState != domain.TaskStateActive || events[1].NewState == nil || *events[1].NewState != domain.TaskStateCompleted {
+		t.Fatalf("completion event = %+v", events[1])
+	}
+	if events[2].Kind != domain.TaskEventReopened || events[2].OldState == nil || *events[2].OldState != domain.TaskStateCompleted || events[2].NewState == nil || *events[2].NewState != domain.TaskStateActive {
+		t.Fatalf("reopen event = %+v", events[2])
+	}
+}
+
+func ptr(s string) *string {
+	return &s
 }

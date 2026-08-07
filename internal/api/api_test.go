@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/wagstrom/agent-message-board/internal/auth"
-	"github.com/wagstrom/agent-message-board/internal/domain"
-	"github.com/wagstrom/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/auth"
+	"github.com/pridkett/agent-message-board/internal/domain"
+	"github.com/pridkett/agent-message-board/internal/store"
 )
 
 type fakeAgentStore struct {
@@ -62,6 +62,58 @@ func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, t
 func (f *fakeAgentStore) TaskByID(_ context.Context, id uuid.UUID) (domain.Task, error) {
 	if f.task.ID != id {
 		return domain.Task{}, store.ErrNotFound
+	}
+	return f.task, nil
+}
+
+func (f *fakeAgentStore) UpdateTask(_ context.Context, taskID, actorAgentID uuid.UUID, update store.TaskUpdate) (domain.Task, error) {
+	if f.task.ID != taskID {
+		return domain.Task{}, store.ErrNotFound
+	}
+	if f.task.OwnerAgentID != actorAgentID {
+		return domain.Task{}, store.ErrForbidden
+	}
+	if update.Title != nil {
+		f.task.Title = *update.Title
+	}
+	if update.DescriptionSet {
+		f.task.Description = update.Description
+	}
+	f.task.UpdatedAt = time.Date(2026, 8, 7, 17, 55, 20, 664019000, time.UTC)
+	return f.task, nil
+}
+
+func (f *fakeAgentStore) CompleteTask(_ context.Context, taskID, actorAgentID uuid.UUID, summary string) (domain.Task, error) {
+	return f.transitionTask(taskID, actorAgentID, domain.TaskStateCompleted, &summary)
+}
+
+func (f *fakeAgentStore) AbandonTask(_ context.Context, taskID, actorAgentID uuid.UUID, summary *string) (domain.Task, error) {
+	return f.transitionTask(taskID, actorAgentID, domain.TaskStateAbandoned, summary)
+}
+
+func (f *fakeAgentStore) ReopenTask(_ context.Context, taskID, actorAgentID uuid.UUID) (domain.Task, error) {
+	return f.transitionTask(taskID, actorAgentID, domain.TaskStateActive, nil)
+}
+
+func (f *fakeAgentStore) transitionTask(taskID, actorAgentID uuid.UUID, state domain.TaskState, summary *string) (domain.Task, error) {
+	if f.task.ID != taskID {
+		return domain.Task{}, store.ErrNotFound
+	}
+	if f.task.OwnerAgentID != actorAgentID {
+		return domain.Task{}, store.ErrForbidden
+	}
+	if f.task.State == state || (f.task.State == domain.TaskStateActive && state == domain.TaskStateActive) {
+		return domain.Task{}, store.InvalidTransitionError{CurrentState: f.task.State}
+	}
+	f.task.State = state
+	f.task.CompletionSummary = summary
+	f.task.UpdatedAt = time.Date(2026, 8, 7, 18, 20, 15, 771203000, time.UTC)
+	if state == domain.TaskStateActive {
+		f.task.ClosedAt = nil
+		f.task.CompletionSummary = nil
+	} else {
+		closedAt := f.task.UpdatedAt
+		f.task.ClosedAt = &closedAt
 	}
 	return f.task, nil
 }
@@ -277,6 +329,101 @@ func TestGetTask(t *testing.T) {
 	}
 }
 
+func TestUpdateTaskClearsDescription(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071", strings.NewReader(`{"description":null}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["description"] != nil {
+		t.Fatalf("description = %#v, want null", body["description"])
+	}
+}
+
+func TestUpdateTaskRejectsNonOwner(t *testing.T) {
+	token := "coord_other"
+	agents := fakeStoreWithTask(token)
+	agents.agent.ID = uuid.MustParse("0198f101-5b3c-7d4e-9f50-1b2c3d4e5f60")
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071", strings.NewReader(`{"title":"New title"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusForbidden, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "forbidden")
+}
+
+func TestCompleteTask(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071/complete", strings.NewReader(`{"summary":"Finished the migration."}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["state"] != string(domain.TaskStateCompleted) {
+		t.Fatalf("state = %#v, want completed", body["state"])
+	}
+	if body["completion_summary"] != "Finished the migration." {
+		t.Fatalf("completion_summary = %#v", body["completion_summary"])
+	}
+	if body["closed_at"] == nil {
+		t.Fatal("closed_at is nil")
+	}
+}
+
+func TestCompleteTaskRequiresSummary(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071/complete", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestCompleteTaskRejectsInvalidTransition(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	agents.task.State = domain.TaskStateCompleted
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071/complete", strings.NewReader(`{"summary":"Finished again."}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_transition")
+}
+
 func TestReadyzUnavailable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
@@ -287,6 +434,28 @@ func TestReadyzUnavailable(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 	assertErrorCode(t, rec.Body.Bytes(), "unavailable")
+}
+
+func fakeStoreWithTask(token string) *fakeAgentStore {
+	description := "Use opaque seq cursors."
+	return &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+		task: domain.Task{
+			ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
+			OwnerAgentID: uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Title:        "Migrate feed pagination",
+			Description:  &description,
+			State:        domain.TaskStateActive,
+			CreatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+			UpdatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+		},
+	}
 }
 
 func assertErrorCode(t *testing.T, body []byte, want string) {
