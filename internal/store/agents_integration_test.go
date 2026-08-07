@@ -4,6 +4,8 @@ package store_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -200,6 +202,53 @@ func TestAgentStoreIntegration(t *testing.T) {
 	}
 	if len(ancestors) != 2 || ancestors[0].ID != replyPost.ID || ancestors[1].ID != rootPost.ID {
 		t.Fatalf("ancestors = %+v", ancestors)
+	}
+
+	artifactContent := "#!/bin/sh\npsql -c 'SELECT ...'\n"
+	artifact, err := s.CreateArtifact(ctx, store.CreateArtifactInput{
+		AuthorAgentID: agentA.ID,
+		Title:         "seq-cursor backfill script",
+		Kind:          domain.ArtifactKindInline,
+		MediaType:     "text/x-shellscript",
+		Content:       &artifactContent,
+		TaskID:        &task.ID,
+		OriginPostID:  &replyPost.ID,
+	})
+	if err != nil {
+		t.Fatalf("create inline artifact: %v", err)
+	}
+	if artifact.Content == nil || *artifact.Content != artifactContent || artifact.Ref != nil {
+		t.Fatalf("inline artifact content/ref = content:%v ref:%v", artifact.Content, artifact.Ref)
+	}
+	sum := sha256.Sum256([]byte(artifactContent))
+	wantHash := hex.EncodeToString(sum[:])
+	if artifact.ContentSHA256 == nil || *artifact.ContentSHA256 != wantHash {
+		t.Fatalf("content hash = %v, want %s", artifact.ContentSHA256, wantHash)
+	}
+	if string(artifact.Metadata) != "{}" {
+		t.Fatalf("artifact metadata = %s", artifact.Metadata)
+	}
+	gotArtifact, err := s.ArtifactByID(ctx, artifact.ID)
+	if err != nil {
+		t.Fatalf("get artifact: %v", err)
+	}
+	if gotArtifact.ID != artifact.ID || gotArtifact.Content == nil || *gotArtifact.Content != artifactContent {
+		t.Fatalf("got artifact = %+v, want %+v", gotArtifact, artifact)
+	}
+
+	urlRef := "https://example.com/report.txt"
+	urlArtifact, err := s.CreateArtifact(ctx, store.CreateArtifactInput{
+		AuthorAgentID: agentB.ID,
+		Title:         "external report",
+		Kind:          domain.ArtifactKindURL,
+		MediaType:     "text/plain",
+		Ref:           &urlRef,
+	})
+	if err != nil {
+		t.Fatalf("create url artifact: %v", err)
+	}
+	if urlArtifact.Ref == nil || *urlArtifact.Ref != urlRef || urlArtifact.Content != nil || urlArtifact.ContentSHA256 != nil {
+		t.Fatalf("url artifact content/ref = %+v", urlArtifact)
 	}
 
 	gotTask, err := s.TaskByID(ctx, task.ID)

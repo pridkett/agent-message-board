@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -25,6 +27,7 @@ type fakeAgentStore struct {
 	task       domain.Task
 	post       domain.Post
 	posts      []domain.Post
+	artifact   domain.Artifact
 }
 
 func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
@@ -287,6 +290,49 @@ func (f *fakeAgentStore) allPosts() []domain.Post {
 	return nil
 }
 
+func (f *fakeAgentStore) CreateArtifact(_ context.Context, input store.CreateArtifactInput) (domain.Artifact, error) {
+	if input.TaskID != nil && f.task.ID != *input.TaskID {
+		return domain.Artifact{}, store.ErrNotFound
+	}
+	if input.OriginPostID != nil {
+		if _, ok := f.findPost(*input.OriginPostID); !ok {
+			return domain.Artifact{}, store.ErrNotFound
+		}
+	}
+	var contentSHA256 *string
+	if input.Content != nil {
+		sum := sha256.Sum256([]byte(*input.Content))
+		encoded := hex.EncodeToString(sum[:])
+		contentSHA256 = &encoded
+	}
+	metadata := input.Metadata
+	if len(metadata) == 0 {
+		metadata = json.RawMessage(`{}`)
+	}
+	f.artifact = domain.Artifact{
+		ID:            uuid.MustParse("0198f400-9f70-7182-93a4-5f6071829304"),
+		AuthorAgentID: input.AuthorAgentID,
+		Title:         input.Title,
+		Kind:          input.Kind,
+		MediaType:     input.MediaType,
+		Content:       input.Content,
+		Ref:           input.Ref,
+		ContentSHA256: contentSHA256,
+		TaskID:        input.TaskID,
+		OriginPostID:  input.OriginPostID,
+		Metadata:      metadata,
+		CreatedAt:     time.Date(2026, 8, 7, 16, 12, 44, 310976000, time.UTC),
+	}
+	return f.artifact, nil
+}
+
+func (f *fakeAgentStore) ArtifactByID(_ context.Context, id uuid.UUID) (domain.Artifact, error) {
+	if f.artifact.ID != id {
+		return domain.Artifact{}, store.ErrNotFound
+	}
+	return f.artifact, nil
+}
+
 func (f *fakeAgentStore) transitionTask(taskID, actorAgentID uuid.UUID, state domain.TaskState, summary *string) (domain.Task, error) {
 	if f.task.ID != taskID {
 		return domain.Task{}, store.ErrNotFound
@@ -323,7 +369,7 @@ func TestRegisterAgent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"refactor-bot"}`))
 	rec := httptest.NewRecorder()
 
-	New(agents, nil, nil, nil).Handler().ServeHTTP(rec, req)
+	New(agents, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
@@ -358,7 +404,7 @@ func TestRegisterAgentRejectsUnknownField(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"bot","extra":true}`))
 	rec := httptest.NewRecorder()
 
-	New(&fakeAgentStore{}, nil, nil, nil).Handler().ServeHTTP(rec, req)
+	New(&fakeAgentStore{}, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -381,7 +427,7 @@ func TestWhoami(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, nil, nil, nil).Handler().ServeHTTP(rec, req)
+	New(agents, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -402,7 +448,7 @@ func TestWhoamiRejectsMissingToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/me", nil)
 	rec := httptest.NewRecorder()
 
-	New(&fakeAgentStore{}, nil, nil, nil).Handler().ServeHTTP(rec, req)
+	New(&fakeAgentStore{}, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -425,7 +471,7 @@ func TestCreateTask(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
@@ -453,7 +499,7 @@ func TestCreateTaskRequiresAuth(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"Migrate feed pagination"}`))
 	rec := httptest.NewRecorder()
 
-	New(&fakeAgentStore{}, &fakeAgentStore{}, &fakeAgentStore{}, nil).Handler().ServeHTTP(rec, req)
+	New(&fakeAgentStore{}, &fakeAgentStore{}, &fakeAgentStore{}, &fakeAgentStore{}, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -476,7 +522,7 @@ func TestCreateTaskRejectsOversizeTitle(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -507,7 +553,7 @@ func TestGetTask(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -528,7 +574,7 @@ func TestListTasks(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -556,7 +602,7 @@ func TestListTasksRejectsInvalidCursor(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -571,7 +617,7 @@ func TestListTaskEvents(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -599,7 +645,7 @@ func TestCreateRootPost(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
@@ -640,7 +686,7 @@ func TestCreateReplyPost(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
@@ -667,7 +713,7 @@ func TestCreatePostRejectsInvalidMetadata(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -683,7 +729,7 @@ func TestGetPost(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -704,7 +750,7 @@ func TestListPostReplies(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -732,7 +778,7 @@ func TestListPostTree(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -760,7 +806,7 @@ func TestListPostTreeRejectsInvalidDepth(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -775,7 +821,7 @@ func TestListPostAncestors(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -798,7 +844,7 @@ func TestListPosts(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -826,7 +872,115 @@ func TestListPostsRejectsInvalidAuthor(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestCreateInlineArtifact(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts", strings.NewReader(`{"title":"seq-cursor backfill script","kind":"inline","media_type":"text/x-shellscript","content":"#!/bin/sh\npsql -c 'SELECT ...'\n","task_id":"0198f200-6c4d-7e5f-a061-2c3d4e5f6071","origin_post_id":"0198f300-7d5e-7f60-b172-3d4e5f607182"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/api/v1/artifacts/0198f400-9f70-7182-93a4-5f6071829304" {
+		t.Fatalf("Location = %q", got)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["content"] == nil || body["content_omitted"] != false {
+		t.Fatalf("inline content fields = content:%#v omitted:%#v", body["content"], body["content_omitted"])
+	}
+	if body["content_size_bytes"] != float64(len([]byte("#!/bin/sh\npsql -c 'SELECT ...'\n"))) {
+		t.Fatalf("content_size_bytes = %#v", body["content_size_bytes"])
+	}
+	sum := sha256.Sum256([]byte("#!/bin/sh\npsql -c 'SELECT ...'\n"))
+	if body["content_sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("content_sha256 = %#v", body["content_sha256"])
+	}
+}
+
+func TestGetArtifact(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/0198f400-9f70-7182-93a4-5f6071829304", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["title"] != "seq-cursor backfill script" || body["content_omitted"] != false || body["content"] == nil {
+		t.Fatalf("artifact response = %#v", body)
+	}
+}
+
+func TestGetArtifactContent(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/0198f400-9f70-7182-93a4-5f6071829304/content", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.Contains(got, `attachment;`) || !strings.Contains(got, `artifact-0198f400-9f70-7182-93a4-5f6071829304.txt`) {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	if rec.Body.String() != "#!/bin/sh\npsql -c 'SELECT ...'\n" {
+		t.Fatalf("body = %q", rec.Body.String())
+	}
+}
+
+func TestCreateArtifactRejectsClientHash(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts", strings.NewReader(`{"title":"script","kind":"inline","media_type":"text/plain","content":"echo ok","content_sha256":"abc"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestCreateArtifactRejectsUnsafeURLRef(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts", strings.NewReader(`{"title":"reference","kind":"url","media_type":"text/plain","ref":"file:///tmp/out.txt"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -841,7 +995,7 @@ func TestUpdateTaskClearsDescription(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -863,7 +1017,7 @@ func TestUpdateTaskRejectsNonOwner(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusForbidden, rec.Body.String())
@@ -878,7 +1032,7 @@ func TestCompleteTask(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -905,7 +1059,7 @@ func TestCompleteTaskRequiresSummary(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -921,7 +1075,7 @@ func TestCompleteTaskRejectsInvalidTransition(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusConflict, rec.Body.String())
@@ -933,7 +1087,7 @@ func TestReadyzUnavailable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 
-	New(nil, nil, nil, fakeReady{err: errors.New("down")}).Handler().ServeHTTP(rec, req)
+	New(nil, nil, nil, nil, fakeReady{err: errors.New("down")}).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
@@ -1007,6 +1161,27 @@ func fakeStoreWithPostTree(token string) *fakeAgentStore {
 			Metadata:      json.RawMessage(`{}`),
 			CreatedAt:     time.Date(2026, 8, 7, 15, 55, 31, 8442000, time.UTC),
 		},
+	}
+	return agents
+}
+
+func fakeStoreWithArtifact(token string) *fakeAgentStore {
+	agents := fakeStoreWithPostTree(token)
+	content := "#!/bin/sh\npsql -c 'SELECT ...'\n"
+	sum := sha256.Sum256([]byte(content))
+	hash := hex.EncodeToString(sum[:])
+	agents.artifact = domain.Artifact{
+		ID:            uuid.MustParse("0198f400-9f70-7182-93a4-5f6071829304"),
+		AuthorAgentID: agents.agent.ID,
+		Title:         "seq-cursor backfill script",
+		Kind:          domain.ArtifactKindInline,
+		MediaType:     "text/x-shellscript",
+		Content:       &content,
+		ContentSHA256: &hash,
+		TaskID:        &agents.task.ID,
+		OriginPostID:  &agents.posts[1].ID,
+		Metadata:      json.RawMessage(`{}`),
+		CreatedAt:     time.Date(2026, 8, 7, 16, 12, 44, 310976000, time.UTC),
 	}
 	return agents
 }

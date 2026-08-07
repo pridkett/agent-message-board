@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s, s, s).Handler()
+	handler := api.New(s, s, s, s, s).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()
@@ -221,6 +221,53 @@ func TestAgentAPIIntegration(t *testing.T) {
 	}
 	if len(ancestors.Items) != 1 || ancestors.Items[0].ID != createdPost.ID {
 		t.Fatalf("unexpected ancestors response: %+v", ancestors)
+	}
+
+	createArtifactReq := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts", strings.NewReader(`{"title":"seq-cursor backfill script","kind":"inline","media_type":"text/x-shellscript","content":"#!/bin/sh\npsql -c 'SELECT ...'\n","task_id":"`+createdTask.ID+`","origin_post_id":"`+createdReply.ID+`"}`))
+	createArtifactReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	createArtifactRec := httptest.NewRecorder()
+	handler.ServeHTTP(createArtifactRec, createArtifactReq)
+
+	if createArtifactRec.Code != http.StatusCreated {
+		t.Fatalf("create artifact status = %d, want %d; body=%s", createArtifactRec.Code, http.StatusCreated, createArtifactRec.Body.String())
+	}
+	var createdArtifact struct {
+		ID               string `json:"id"`
+		AuthorAgentID    string `json:"author_agent_id"`
+		Content          string `json:"content"`
+		ContentOmitted   bool   `json:"content_omitted"`
+		ContentSizeBytes int    `json:"content_size_bytes"`
+		ContentSHA256    string `json:"content_sha256"`
+	}
+	if err := json.Unmarshal(createArtifactRec.Body.Bytes(), &createdArtifact); err != nil {
+		t.Fatalf("decode artifact response: %v", err)
+	}
+	if createdArtifact.ID == "" || createdArtifact.AuthorAgentID != registered.ID || createdArtifact.Content == "" || createdArtifact.ContentOmitted || createdArtifact.ContentSizeBytes == 0 || createdArtifact.ContentSHA256 == "" {
+		t.Fatalf("unexpected artifact response: %+v", createdArtifact)
+	}
+
+	getArtifactReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+createdArtifact.ID, nil)
+	getArtifactReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	getArtifactRec := httptest.NewRecorder()
+	handler.ServeHTTP(getArtifactRec, getArtifactReq)
+
+	if getArtifactRec.Code != http.StatusOK {
+		t.Fatalf("get artifact status = %d, want %d; body=%s", getArtifactRec.Code, http.StatusOK, getArtifactRec.Body.String())
+	}
+
+	getContentReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+createdArtifact.ID+"/content", nil)
+	getContentReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	getContentRec := httptest.NewRecorder()
+	handler.ServeHTTP(getContentRec, getContentReq)
+
+	if getContentRec.Code != http.StatusOK {
+		t.Fatalf("artifact content status = %d, want %d; body=%s", getContentRec.Code, http.StatusOK, getContentRec.Body.String())
+	}
+	if getContentRec.Header().Get("Content-Type") != "text/plain; charset=utf-8" || getContentRec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected content headers: %+v", getContentRec.Header())
+	}
+	if getContentRec.Body.String() != "#!/bin/sh\npsql -c 'SELECT ...'\n" {
+		t.Fatalf("artifact content body = %q", getContentRec.Body.String())
 	}
 }
 

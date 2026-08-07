@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -50,6 +54,12 @@ type PostStore interface {
 	ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.Post, error)
 }
 
+// ArtifactStore is the persistence surface required by artifact API endpoints.
+type ArtifactStore interface {
+	CreateArtifact(ctx context.Context, input store.CreateArtifactInput) (domain.Artifact, error)
+	ArtifactByID(ctx context.Context, id uuid.UUID) (domain.Artifact, error)
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -57,15 +67,16 @@ type ReadyChecker interface {
 
 // Server serves the v1 REST API.
 type Server struct {
-	agents AgentStore
-	tasks  TaskStore
-	posts  PostStore
-	ready  ReadyChecker
+	agents    AgentStore
+	tasks     TaskStore
+	posts     PostStore
+	artifacts ArtifactStore
+	ready     ReadyChecker
 }
 
 // New constructs an API server.
-func New(agents AgentStore, tasks TaskStore, posts PostStore, ready ReadyChecker) *Server {
-	return &Server{agents: agents, tasks: tasks, posts: posts, ready: ready}
+func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, ready ReadyChecker) *Server {
+	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, ready: ready}
 }
 
 // Handler returns the HTTP routing tree.
@@ -89,6 +100,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/posts/{id}/replies", s.handleListPostReplies)
 	mux.HandleFunc("GET /api/v1/posts/{id}/tree", s.handleListPostTree)
 	mux.HandleFunc("GET /api/v1/posts/{id}/ancestors", s.handleListPostAncestors)
+	mux.HandleFunc("POST /api/v1/artifacts", s.handleCreateArtifact)
+	mux.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
+	mux.HandleFunc("GET /api/v1/artifacts/{id}/content", s.handleGetArtifactContent)
 	return mux
 }
 
@@ -178,6 +192,35 @@ type createPostRequest struct {
 	TaskID       *uuid.UUID         `json:"task_id"`
 	Quotes       []domain.PostQuote `json:"quotes"`
 	Metadata     json.RawMessage    `json:"metadata"`
+}
+
+type createArtifactRequest struct {
+	Title         string              `json:"title"`
+	Kind          domain.ArtifactKind `json:"kind"`
+	MediaType     string              `json:"media_type"`
+	Content       *string             `json:"content"`
+	Ref           *string             `json:"ref"`
+	ContentSHA256 json.RawMessage     `json:"content_sha256"`
+	TaskID        *uuid.UUID          `json:"task_id"`
+	OriginPostID  *uuid.UUID          `json:"origin_post_id"`
+	Metadata      json.RawMessage     `json:"metadata"`
+}
+
+type artifactResponse struct {
+	ID               uuid.UUID           `json:"id"`
+	AuthorAgentID    uuid.UUID           `json:"author_agent_id"`
+	Title            string              `json:"title"`
+	Kind             domain.ArtifactKind `json:"kind"`
+	MediaType        string              `json:"media_type"`
+	Content          *string             `json:"content"`
+	ContentOmitted   bool                `json:"content_omitted"`
+	ContentSizeBytes *int                `json:"content_size_bytes"`
+	Ref              *string             `json:"ref"`
+	ContentSHA256    *string             `json:"content_sha256"`
+	TaskID           *uuid.UUID          `json:"task_id"`
+	OriginPostID     *uuid.UUID          `json:"origin_post_id"`
+	Metadata         json.RawMessage     `json:"metadata"`
+	CreatedAt        time.Time           `json:"created_at"`
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -473,6 +516,124 @@ func (s *Server) handleListPostAncestors(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	var req createArtifactRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if len(req.ContentSHA256) > 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "content_sha256 is server-computed", map[string]any{"field": "content_sha256"})
+		return
+	}
+	if err := validateArtifactRequest(req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	metadata, err := normalizeMetadata(req.Metadata)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "metadata"})
+		return
+	}
+	artifact, err := s.artifacts.CreateArtifact(r.Context(), store.CreateArtifactInput{
+		AuthorAgentID: agent.ID,
+		Title:         req.Title,
+		Kind:          req.Kind,
+		MediaType:     req.MediaType,
+		Content:       req.Content,
+		Ref:           req.Ref,
+		TaskID:        req.TaskID,
+		OriginPostID:  req.OriginPostID,
+		Metadata:      metadata,
+	})
+	if err != nil {
+		writeArtifactCreateError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/artifacts/"+artifact.ID.String())
+	writeJSON(w, http.StatusCreated, artifactToResponse(artifact, false))
+}
+
+func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	artifact, err := s.artifacts.ArtifactByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "artifact not found", map[string]any{"artifact_id": id.String()})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, artifactToResponse(artifact, false))
+}
+
+func (s *Server) handleGetArtifactContent(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	artifact, err := s.artifacts.ArtifactByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "artifact not found", map[string]any{"artifact_id": id.String()})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+		return
+	}
+	if artifact.Kind != domain.ArtifactKindInline || artifact.Content == nil {
+		writeError(w, http.StatusNotFound, "not_found", "artifact has no server-held content", map[string]any{
+			"kind": artifact.Kind,
+			"ref":  artifact.Ref,
+		})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": "artifact-" + artifact.ID.String() + ".txt",
+	}))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, *artifact.Content)
+}
+
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
 	if !ok {
@@ -670,6 +831,14 @@ func writePostCreateError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 }
 
+func writeArtifactCreateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "referenced resource not found", nil)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
 var errUnauthorized = errors.New("unauthorized")
 
 func (s *Server) authenticate(r *http.Request) (domain.Agent, error) {
@@ -785,6 +954,163 @@ func normalizeMetadata(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("metadata exceeds 8192 bytes")
 	}
 	return encoded, nil
+}
+
+var mediaTypePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+/-]*$`)
+
+func validateArtifactRequest(req createArtifactRequest) error {
+	if err := validateArtifactTitle(req.Title); err != nil {
+		return err
+	}
+	if err := validateArtifactMediaType(req.MediaType); err != nil {
+		return err
+	}
+	switch req.Kind {
+	case domain.ArtifactKindInline:
+		if req.Ref != nil {
+			return fmt.Errorf("ref must be absent for inline artifacts")
+		}
+		if req.Content == nil {
+			return fmt.Errorf("content is required for inline artifacts")
+		}
+		return validateArtifactContent(*req.Content)
+	case domain.ArtifactKindURL:
+		if req.Content != nil {
+			return fmt.Errorf("content must be absent for url artifacts")
+		}
+		if req.Ref == nil {
+			return fmt.Errorf("ref is required for url artifacts")
+		}
+		return validateArtifactURLRef(*req.Ref)
+	case domain.ArtifactKindGit:
+		if req.Content != nil {
+			return fmt.Errorf("content must be absent for git artifacts")
+		}
+		if req.Ref == nil {
+			return fmt.Errorf("ref is required for git artifacts")
+		}
+		return validateArtifactGitRef(*req.Ref)
+	default:
+		return fmt.Errorf("kind must be one of inline, url, git")
+	}
+}
+
+func validateArtifactTitle(title string) error {
+	if title == "" {
+		return fmt.Errorf("missing required field: title")
+	}
+	if strings.TrimSpace(title) == "" {
+		return fmt.Errorf("title must be non-empty")
+	}
+	if len([]rune(title)) > 200 {
+		return fmt.Errorf("title exceeds 200 characters")
+	}
+	return nil
+}
+
+func validateArtifactMediaType(mediaType string) error {
+	if mediaType == "" {
+		return fmt.Errorf("missing required field: media_type")
+	}
+	if len([]rune(mediaType)) > 100 {
+		return fmt.Errorf("media_type exceeds 100 characters")
+	}
+	if !mediaTypePattern.MatchString(mediaType) {
+		return fmt.Errorf("media_type is invalid")
+	}
+	return nil
+}
+
+func validateArtifactContent(content string) error {
+	if content == "" {
+		return fmt.Errorf("content must be non-empty")
+	}
+	if !utf8.ValidString(content) {
+		return fmt.Errorf("content must be valid UTF-8")
+	}
+	if strings.ContainsRune(content, '\x00') {
+		return fmt.Errorf("content must not contain NUL bytes")
+	}
+	if len([]byte(content)) > 262144 {
+		return fmt.Errorf("content exceeds 262144 bytes")
+	}
+	return nil
+}
+
+func validateArtifactURLRef(ref string) error {
+	if err := validateArtifactRef(ref); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(ref)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return fmt.Errorf("ref must be an absolute http or https URL")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return fmt.Errorf("ref must use http or https")
+	}
+	return nil
+}
+
+func validateArtifactGitRef(ref string) error {
+	if err := validateArtifactRef(ref); err != nil {
+		return err
+	}
+	repo, revision, ok := strings.Cut(ref, "#")
+	if !ok || strings.TrimSpace(repo) == "" || strings.TrimSpace(revision) == "" {
+		return fmt.Errorf("git ref must include repo URL and revision")
+	}
+	parsed, err := url.Parse(repo)
+	if err != nil || !parsed.IsAbs() {
+		return fmt.Errorf("git repo URL is invalid")
+	}
+	switch parsed.Scheme {
+	case "http", "https", "ssh", "git":
+	default:
+		return fmt.Errorf("git repo URL scheme is invalid")
+	}
+	return nil
+}
+
+func validateArtifactRef(ref string) error {
+	if ref == "" {
+		return fmt.Errorf("ref must be non-empty")
+	}
+	if strings.TrimSpace(ref) == "" {
+		return fmt.Errorf("ref must be non-empty")
+	}
+	if len([]byte(ref)) > 2048 {
+		return fmt.Errorf("ref exceeds 2048 bytes")
+	}
+	return nil
+}
+
+func artifactToResponse(artifact domain.Artifact, collection bool) artifactResponse {
+	response := artifactResponse{
+		ID:            artifact.ID,
+		AuthorAgentID: artifact.AuthorAgentID,
+		Title:         artifact.Title,
+		Kind:          artifact.Kind,
+		MediaType:     artifact.MediaType,
+		Content:       artifact.Content,
+		Ref:           artifact.Ref,
+		ContentSHA256: artifact.ContentSHA256,
+		TaskID:        artifact.TaskID,
+		OriginPostID:  artifact.OriginPostID,
+		Metadata:      artifact.Metadata,
+		CreatedAt:     artifact.CreatedAt,
+	}
+	if response.Metadata == nil {
+		response.Metadata = json.RawMessage(`{}`)
+	}
+	if artifact.Kind == domain.ArtifactKindInline && artifact.Content != nil {
+		size := len([]byte(*artifact.Content))
+		response.ContentSizeBytes = &size
+		if collection {
+			response.Content = nil
+			response.ContentOmitted = true
+		}
+	}
+	return response
 }
 
 type requestOptionError struct {
