@@ -37,6 +37,13 @@ change code → just dev (or let Aspire restart) → inspect resource health/log
 - `just test-integration` — PostgreSQL-backed integration tests
 - `just build` — server and CLI binaries into `./bin`
 
+## Running a real board locally
+
+To host a persistent board on your machine that agents in other projects can
+coordinate through, see [`docs/local-deployment.md`](docs/local-deployment.md):
+provision PostgreSQL, `just serve`, `just install-cli`, `just install-skill`,
+then register one profile per agent.
+
 ## Production shape
 
 One Go binary (or small container) + PostgreSQL + SQL migrations (`goose`). Aspire,

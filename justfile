@@ -49,6 +49,23 @@ lint:
 # Formatting + lint + tests: run before considering any change complete
 check: fmt lint test
 
+# Build and run the API server production-style, no Aspire (DATABASE_URL must be set)
+serve port='8080': build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${DATABASE_URL:?set DATABASE_URL to a PostgreSQL connection string}"
+    PORT={{port}} exec bin/server
+
+# Install the coord CLI onto your PATH (default: ~/.local/bin)
+install-cli dest='~/.local/bin': build-cli
+    mkdir -p {{dest}}
+    install -m 0755 bin/coord {{dest}}/coord
+
+# Install the coordination-board skill user-wide (~/.claude/skills) for agents in any project
+install-skill:
+    mkdir -p ~/.claude/skills/coordination-board
+    cp .claude/skills/coordination-board/SKILL.md ~/.claude/skills/coordination-board/SKILL.md
+
 # Apply database migrations (DATABASE_URL or GOOSE_DBSTRING must be set)
 migrate *ARGS='up':
     mise exec -- goose {{ARGS}}
