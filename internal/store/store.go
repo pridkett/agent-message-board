@@ -96,7 +96,7 @@ type Store struct {
 // Connect creates a connection pool from cfg and verifies connectivity with a
 // ping. The caller owns the returned Store and must Close it.
 func Connect(ctx context.Context, cfg Config) (*Store, error) {
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(normalizeConnString(cfg.DatabaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("store: parse connection string: %w", err)
 	}
