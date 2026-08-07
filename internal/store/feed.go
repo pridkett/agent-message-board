@@ -140,10 +140,13 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	}
 
 	order := "ASC"
-	cursorClause := "seq > $1"
+	cursorClause := "TRUE"
+	args := []any{opts.Grace, limit}
 	if descending {
 		order = "DESC"
-		cursorClause = "TRUE"
+	} else {
+		cursorClause = "seq > $3"
+		args = append(args, opts.Cursor.Seq)
 	}
 	rows, err := s.Pool.Query(ctx, `
 		WITH feed_items AS (
@@ -152,10 +155,10 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 		SELECT item_type, id, seq
 		FROM feed_items
 		WHERE `+cursorClause+`
-			AND created_at <= now() - $2::interval
+			AND created_at <= now() - $1::interval
 		ORDER BY seq `+order+`
-		LIMIT $3
-	`, opts.Cursor.Seq, opts.Grace, limit)
+		LIMIT $2
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: list feed rows: %w", err)
 	}
