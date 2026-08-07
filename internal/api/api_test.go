@@ -501,6 +501,34 @@ func (f *fakeAgentStore) ListFeed(_ context.Context, opts store.FeedListOptions)
 	}, nil
 }
 
+func (f *fakeAgentStore) ListInbox(_ context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error) {
+	items := []store.FeedItem{}
+	for _, post := range f.allPosts() {
+		if post.AuthorAgentID == agentID {
+			continue
+		}
+		if post.ParentPostID != nil {
+			if parent, ok := f.findPost(*post.ParentPostID); ok && parent.AuthorAgentID == agentID {
+				post := post
+				items = append(items, store.FeedItem{Type: store.FeedItemPost, Post: &post})
+			}
+		}
+	}
+	for _, artifact := range f.allArtifacts() {
+		if artifact.AuthorAgentID == agentID {
+			continue
+		}
+		if artifact.TaskID != nil && f.task.ID == *artifact.TaskID && f.task.OwnerAgentID == agentID {
+			artifact := artifact
+			items = append(items, store.FeedItem{Type: store.FeedItemArtifact, Artifact: &artifact})
+		}
+	}
+	return store.FeedPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
 func (f *fakeAgentStore) allWatches() []domain.Watch {
 	if len(f.watches) > 0 {
 		return f.watches
@@ -1473,6 +1501,72 @@ func TestListFeedRejectsTailWithCursor(t *testing.T) {
 		t.Fatalf("encode cursor: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/feed?tail=1&cursor="+cursor, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestListInbox(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	otherAgentID := uuid.MustParse("0198f101-5b3c-7d4e-9f50-1b2c3d4e5f60")
+	agents.posts[1].AuthorAgentID = otherAgentID
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/inbox?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			Type store.FeedItemType `json:"type"`
+			Post *domain.Post       `json:"post"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].Type != store.FeedItemPost || body.Items[0].Post == nil || body.Items[0].Post.ID != agents.posts[1].ID {
+		t.Fatalf("inbox items = %+v", body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListInboxRejectsFeedCursor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	cursor, err := store.EncodeCursor(store.Cursor{Stream: "feed", Seq: 1})
+	if err != nil {
+		t.Fatalf("encode cursor: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/inbox?cursor="+cursor, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
+}
+
+func TestListInboxRejectsUnknownParameter(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/inbox?type=post", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 

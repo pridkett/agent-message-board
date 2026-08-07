@@ -348,6 +348,20 @@ func TestAgentStoreIntegration(t *testing.T) {
 	if len(watchPage.Items) != 2 || watchPage.NextCursor.ID == "" {
 		t.Fatalf("watch page = %+v", watchPage)
 	}
+	inboxPage, err := s.ListInbox(ctx, agentA.ID, store.FeedListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "inbox"},
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list inbox: %v", err)
+	}
+	if len(inboxPage.Items) != 2 || inboxPage.Items[0].Type != store.FeedItemPost || inboxPage.Items[0].Post == nil || inboxPage.Items[0].Post.ID != replyPost.ID || inboxPage.Items[1].Post == nil || inboxPage.Items[1].Post.ID != siblingPost.ID {
+		t.Fatalf("inbox page = %+v", inboxPage)
+	}
+	if inboxPage.NextCursor.Seq == 0 {
+		t.Fatalf("next inbox cursor not advanced: %+v", inboxPage.NextCursor)
+	}
 	if err := s.DeleteWatch(ctx, agentA.ID, taskWatch.ID); err != nil {
 		t.Fatalf("delete watch: %v", err)
 	}

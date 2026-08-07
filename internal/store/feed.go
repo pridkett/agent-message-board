@@ -68,6 +68,19 @@ func (s *Store) ListFeed(ctx context.Context, opts FeedListOptions) (FeedPage, e
 	return s.hydrateFeedPage(ctx, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
 }
 
+// ListInbox returns the authenticated agent's relevance-filtered feed view.
+func (s *Store) ListInbox(ctx context.Context, agentID uuid.UUID, opts FeedListOptions) (FeedPage, error) {
+	limit := opts.Limit
+	if limit < 1 {
+		limit = 50
+	}
+	rows, err := s.queryInboxRows(ctx, agentID, opts, limit+1)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	return s.hydrateFeedPage(ctx, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
+}
+
 func (s *Store) listFeedTail(ctx context.Context, opts FeedListOptions, limit int) (FeedPage, error) {
 	rows, err := s.queryFeedRows(ctx, opts, limit, true)
 	if err != nil {
@@ -142,6 +155,131 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: iterate feed rows: %w", err)
+	}
+	return feedRows, nil
+}
+
+func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts FeedListOptions, limit int) ([]feedRow, error) {
+	rows, err := s.Pool.Query(ctx, `
+		WITH feed_items AS (
+			SELECT 'task' AS item_type, tasks.id, tasks.seq, tasks.created_at
+			FROM tasks
+			WHERE tasks.owner_agent_id <> $1
+				AND EXISTS (
+					SELECT 1 FROM watches
+					WHERE watches.agent_id = $1
+						AND watches.target_type = 'agent'
+						AND watches.target_id = tasks.owner_agent_id
+				)
+
+			UNION ALL
+
+			SELECT 'post' AS item_type, posts.id, posts.seq, posts.created_at
+			FROM posts
+			WHERE posts.author_agent_id <> $1
+				AND (
+					EXISTS (
+						SELECT 1 FROM posts parent
+						WHERE parent.id = posts.parent_post_id
+							AND parent.author_agent_id = $1
+					)
+					OR EXISTS (
+						SELECT 1 FROM tasks
+						WHERE tasks.id = posts.task_id
+							AND tasks.owner_agent_id = $1
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'task'
+							AND watches.target_id = posts.task_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'agent'
+							AND watches.target_id = posts.author_agent_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'post'
+							AND watches.target_id = posts.root_post_id
+					)
+				)
+
+			UNION ALL
+
+			SELECT 'task_event' AS item_type, task_events.id, task_events.seq, task_events.created_at
+			FROM task_events
+			WHERE task_events.actor_agent_id <> $1
+				AND (
+					EXISTS (
+						SELECT 1 FROM tasks
+						WHERE tasks.id = task_events.task_id
+							AND tasks.owner_agent_id = $1
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'task'
+							AND watches.target_id = task_events.task_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'agent'
+							AND watches.target_id = task_events.actor_agent_id
+					)
+				)
+
+			UNION ALL
+
+			SELECT 'artifact' AS item_type, artifacts.id, artifacts.seq, artifacts.created_at
+			FROM artifacts
+			WHERE artifacts.author_agent_id <> $1
+				AND (
+					EXISTS (
+						SELECT 1 FROM tasks
+						WHERE tasks.id = artifacts.task_id
+							AND tasks.owner_agent_id = $1
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'task'
+							AND watches.target_id = artifacts.task_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'agent'
+							AND watches.target_id = artifacts.author_agent_id
+					)
+				)
+		)
+		SELECT item_type, id, seq
+		FROM feed_items
+		WHERE seq > $2
+			AND created_at <= now() - $3::interval
+		ORDER BY seq ASC
+		LIMIT $4
+	`, agentID, opts.Cursor.Seq, opts.Grace, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list inbox rows: %w", err)
+	}
+	defer rows.Close()
+
+	feedRows := []feedRow{}
+	for rows.Next() {
+		var row feedRow
+		if err := rows.Scan(&row.Type, &row.ID, &row.Seq); err != nil {
+			return nil, fmt.Errorf("store: scan inbox row: %w", err)
+		}
+		feedRows = append(feedRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate inbox rows: %w", err)
 	}
 	return feedRows, nil
 }

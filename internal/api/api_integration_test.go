@@ -337,6 +337,59 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("unexpected feed response: %+v", feed)
 	}
 
+	registerOtherReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"review-bot"}`))
+	registerOtherRec := httptest.NewRecorder()
+	handler.ServeHTTP(registerOtherRec, registerOtherReq)
+
+	if registerOtherRec.Code != http.StatusCreated {
+		t.Fatalf("register other status = %d, want %d; body=%s", registerOtherRec.Code, http.StatusCreated, registerOtherRec.Body.String())
+	}
+	var otherAgent struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(registerOtherRec.Body.Bytes(), &otherAgent); err != nil {
+		t.Fatalf("decode other agent response: %v", err)
+	}
+
+	otherReplyReq := httptest.NewRequest(http.MethodPost, "/api/v1/posts", strings.NewReader(`{"body":"Second agent reply.","parent_post_id":"`+createdPost.ID+`"}`))
+	otherReplyReq.Header.Set("Authorization", "Bearer "+otherAgent.Token)
+	otherReplyRec := httptest.NewRecorder()
+	handler.ServeHTTP(otherReplyRec, otherReplyReq)
+
+	if otherReplyRec.Code != http.StatusCreated {
+		t.Fatalf("other reply status = %d, want %d; body=%s", otherReplyRec.Code, http.StatusCreated, otherReplyRec.Body.String())
+	}
+	var otherReply struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(otherReplyRec.Body.Bytes(), &otherReply); err != nil {
+		t.Fatalf("decode other reply response: %v", err)
+	}
+
+	inboxReq := httptest.NewRequest(http.MethodGet, "/api/v1/inbox?limit=2", nil)
+	inboxReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	inboxRec := httptest.NewRecorder()
+	handler.ServeHTTP(inboxRec, inboxReq)
+
+	if inboxRec.Code != http.StatusOK {
+		t.Fatalf("inbox status = %d, want %d; body=%s", inboxRec.Code, http.StatusOK, inboxRec.Body.String())
+	}
+	var inbox struct {
+		Items []struct {
+			Type string `json:"type"`
+			Post *struct {
+				ID string `json:"id"`
+			} `json:"post"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(inboxRec.Body.Bytes(), &inbox); err != nil {
+		t.Fatalf("decode inbox response: %v", err)
+	}
+	if len(inbox.Items) != 1 || inbox.Items[0].Type != "post" || inbox.Items[0].Post == nil || inbox.Items[0].Post.ID != otherReply.ID || inbox.NextCursor == "" {
+		t.Fatalf("unexpected inbox response: %+v", inbox)
+	}
+
 	createWatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/watches", strings.NewReader(`{"target_type":"post","target_id":"`+createdReply.ID+`"}`))
 	createWatchReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	createWatchRec := httptest.NewRecorder()

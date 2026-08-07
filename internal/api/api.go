@@ -73,6 +73,7 @@ type WatchStore interface {
 // FeedStore is the persistence surface required by feed endpoints.
 type FeedStore interface {
 	ListFeed(ctx context.Context, opts store.FeedListOptions) (store.FeedPage, error)
+	ListInbox(ctx context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -127,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/watches", s.handleListWatches)
 	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
 	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
+	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	return mux
 }
 
@@ -863,6 +865,35 @@ func (s *Server) handleListFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := s.feed.ListFeed(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writeFeedPage(w, page)
+}
+
+func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.feed == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	limit, cursor, err := parsePagination(r, "inbox", map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.feed.ListInbox(r.Context(), agent.ID, store.FeedListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+	})
 	if err != nil {
 		writeStoreReadError(w, err)
 		return
