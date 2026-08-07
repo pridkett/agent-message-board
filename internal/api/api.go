@@ -121,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/abandon", s.handleAbandonTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/posts", s.handleListTaskPosts)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/artifacts", s.handleListTaskArtifacts)
 	mux.HandleFunc("POST /api/v1/posts", s.handleCreatePost)
 	mux.HandleFunc("GET /api/v1/posts", s.handleListPosts)
@@ -473,6 +474,44 @@ func (s *Server) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
 		TaskID: taskID,
 		Limit:  limit,
 		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+	})
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
+func (s *Server) handleListTaskPosts(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.tasks == nil || s.posts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	taskID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	if _, err := s.tasks.TaskByID(r.Context(), taskID); err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	limit, cursor, err := parsePagination(r, "task_posts:"+taskID.String(), map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.posts.ListPosts(r.Context(), store.PostListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Task:   &taskID,
 		Grace:  defaultVisibilityGrace,
 	})
 	if err != nil {

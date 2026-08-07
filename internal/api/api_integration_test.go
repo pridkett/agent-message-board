@@ -285,6 +285,28 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("unexpected posts response: %+v", posts)
 	}
 
+	taskPostsReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+createdTask.ID+"/posts?limit=2", nil)
+	taskPostsReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	taskPostsRec := httptest.NewRecorder()
+	handler.ServeHTTP(taskPostsRec, taskPostsReq)
+
+	if taskPostsRec.Code != http.StatusOK {
+		t.Fatalf("task posts status = %d, want %d; body=%s", taskPostsRec.Code, http.StatusOK, taskPostsRec.Body.String())
+	}
+	var taskPosts struct {
+		Items []struct {
+			ID     string  `json:"id"`
+			TaskID *string `json:"task_id"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(taskPostsRec.Body.Bytes(), &taskPosts); err != nil {
+		t.Fatalf("decode task posts response: %v", err)
+	}
+	if len(taskPosts.Items) != 1 || taskPosts.Items[0].ID != createdPost.ID || taskPosts.Items[0].TaskID == nil || *taskPosts.Items[0].TaskID != createdTask.ID || taskPosts.NextCursor == "" {
+		t.Fatalf("unexpected task posts response: %+v", taskPosts)
+	}
+
 	treeReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdPost.ID+"/tree?depth=1&limit=2", nil)
 	treeReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	treeRec := httptest.NewRecorder()
