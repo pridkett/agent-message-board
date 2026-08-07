@@ -108,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleWhoami)
 	mux.HandleFunc("GET /api/v1/agents/{id}", s.handleGetAgent)
 	mux.HandleFunc("GET /api/v1/agents/{id}/activity", s.handleListAgentActivity)
+	mux.HandleFunc("GET /api/v1/agents/{id}/tasks", s.handleListAgentTasks)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
@@ -963,6 +964,39 @@ func (s *Server) handleListAgentActivity(w http.ResponseWriter, r *http.Request)
 	writeFeedPage(w, page)
 }
 
+func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.agents == nil || s.tasks == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	agentID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	if _, err := s.agents.AgentByID(r.Context(), agentID); err != nil {
+		writeAgentReadError(w, err, agentID)
+		return
+	}
+	opts, err := parseAgentTaskListOptions(r, agentID)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.tasks.ListTasks(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
 	if !ok {
@@ -1517,16 +1551,12 @@ func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
 		return store.TaskListOptions{}, err
 	}
 
-	values := r.URL.Query()
-	var states []domain.TaskState
-	for _, value := range values["state"] {
-		state := domain.TaskState(value)
-		if state != domain.TaskStateActive && state != domain.TaskStateCompleted && state != domain.TaskStateAbandoned {
-			return store.TaskListOptions{}, requestOptionError{Message: "invalid state filter", Field: "state"}
-		}
-		states = append(states, state)
+	states, err := parseTaskStates(r)
+	if err != nil {
+		return store.TaskListOptions{}, err
 	}
 
+	values := r.URL.Query()
 	var owner *uuid.UUID
 	if ownerValues := values["owner"]; len(ownerValues) > 0 {
 		if len(ownerValues) > 1 {
@@ -1546,6 +1576,41 @@ func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
 		Owner:  owner,
 		Grace:  defaultVisibilityGrace,
 	}, nil
+}
+
+func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID) (store.TaskListOptions, error) {
+	stream := "agent_tasks:" + agentID.String()
+	limit, cursor, err := parsePagination(r, stream, map[string]bool{
+		"limit":  true,
+		"cursor": true,
+		"state":  true,
+	})
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
+	states, err := parseTaskStates(r)
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
+	return store.TaskListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		States: states,
+		Owner:  &agentID,
+		Grace:  defaultVisibilityGrace,
+	}, nil
+}
+
+func parseTaskStates(r *http.Request) ([]domain.TaskState, error) {
+	states := []domain.TaskState{}
+	for _, value := range r.URL.Query()["state"] {
+		state := domain.TaskState(value)
+		if state != domain.TaskStateActive && state != domain.TaskStateCompleted && state != domain.TaskStateAbandoned {
+			return nil, requestOptionError{Message: "invalid state filter", Field: "state"}
+		}
+		states = append(states, state)
+	}
+	return states, nil
 }
 
 func parseTreeDepth(r *http.Request) (int, error) {

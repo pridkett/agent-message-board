@@ -1718,6 +1718,67 @@ func TestListAgentActivityRejectsFeedCursor(t *testing.T) {
 	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
 }
 
+func TestListAgentTasks(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String()+"/tasks?state=active&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.Task `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].ID != agents.task.ID || body.Items[0].OwnerAgentID != agents.agent.ID {
+		t.Fatalf("agent task items = %+v", body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListAgentTasksRejectsOwnerParameter(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String()+"/tasks?owner="+agents.agent.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestListAgentTasksRejectsTasksCursor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	cursor, err := store.EncodeCursor(store.Cursor{Stream: "tasks", Seq: 1})
+	if err != nil {
+		t.Fatalf("encode cursor: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String()+"/tasks?cursor="+cursor, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
+}
+
 func TestUpdateTaskClearsDescription(t *testing.T) {
 	token := "coord_test"
 	agents := fakeStoreWithTask(token)

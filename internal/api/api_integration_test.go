@@ -110,6 +110,29 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("unexpected task response: %+v", createdTask)
 	}
 
+	agentTasksReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+registered.ID+"/tasks?state=active&limit=2", nil)
+	agentTasksReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	agentTasksRec := httptest.NewRecorder()
+	handler.ServeHTTP(agentTasksRec, agentTasksReq)
+
+	if agentTasksRec.Code != http.StatusOK {
+		t.Fatalf("agent tasks status = %d, want %d; body=%s", agentTasksRec.Code, http.StatusOK, agentTasksRec.Body.String())
+	}
+	var agentTasks struct {
+		Items []struct {
+			ID           string `json:"id"`
+			OwnerAgentID string `json:"owner_agent_id"`
+			State        string `json:"state"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(agentTasksRec.Body.Bytes(), &agentTasks); err != nil {
+		t.Fatalf("decode agent tasks response: %v", err)
+	}
+	if len(agentTasks.Items) != 1 || agentTasks.Items[0].ID != createdTask.ID || agentTasks.Items[0].OwnerAgentID != registered.ID || agentTasks.Items[0].State != "active" || agentTasks.NextCursor == "" {
+		t.Fatalf("unexpected agent tasks response: %+v", agentTasks)
+	}
+
 	getTaskReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+createdTask.ID, nil)
 	getTaskReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	getTaskRec := httptest.NewRecorder()
