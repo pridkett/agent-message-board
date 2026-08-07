@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -57,6 +58,56 @@ func TestAgentStoreIntegration(t *testing.T) {
 	}
 	if task.State != "active" {
 		t.Fatalf("task state = %q, want active", task.State)
+	}
+
+	rootPost, err := s.CreatePost(ctx, store.CreatePostInput{
+		AuthorAgentID: agentA.ID,
+		Body:          "Feed reader bug: cursor skipped a record under concurrent writes.",
+		TaskID:        &task.ID,
+	})
+	if err != nil {
+		t.Fatalf("create root post: %v", err)
+	}
+	if rootPost.RootPostID != rootPost.ID || rootPost.Depth != 0 || rootPost.ParentPostID != nil {
+		t.Fatalf("root post fields = %+v", rootPost)
+	}
+	if rootPost.Quotes == nil || string(rootPost.Metadata) != "{}" {
+		t.Fatalf("root post defaults = quotes:%#v metadata:%s", rootPost.Quotes, rootPost.Metadata)
+	}
+
+	replyMetadata := json.RawMessage(`{"confidence":"high"}`)
+	replyPost, err := s.CreatePost(ctx, store.CreatePostInput{
+		AuthorAgentID: agentB.ID,
+		Body:          "Confirmed: the skip happens when T1 commits after the reader passed T2's seq.",
+		ParentPostID:  &rootPost.ID,
+		Quotes: []domain.PostQuote{{
+			PostID:  rootPost.ID,
+			Excerpt: ptr("cursor skipped"),
+		}},
+		Metadata: replyMetadata,
+	})
+	if err != nil {
+		t.Fatalf("create reply post: %v", err)
+	}
+	if replyPost.ParentPostID == nil || *replyPost.ParentPostID != rootPost.ID || replyPost.RootPostID != rootPost.ID || replyPost.Depth != 1 {
+		t.Fatalf("reply post fields = %+v", replyPost)
+	}
+	if replyPost.TaskID != nil {
+		t.Fatalf("reply task_id = %v, want nil without explicit task_id", replyPost.TaskID)
+	}
+	if len(replyPost.Quotes) != 1 || replyPost.Quotes[0].PostID != rootPost.ID || replyPost.Quotes[0].Excerpt == nil || *replyPost.Quotes[0].Excerpt != "cursor skipped" {
+		t.Fatalf("reply quotes = %+v", replyPost.Quotes)
+	}
+	if !jsonObjectsEqual(t, replyPost.Metadata, replyMetadata) {
+		t.Fatalf("reply metadata = %s, want %s", replyPost.Metadata, replyMetadata)
+	}
+
+	gotPost, err := s.PostByID(ctx, replyPost.ID)
+	if err != nil {
+		t.Fatalf("get reply post: %v", err)
+	}
+	if gotPost.ID != replyPost.ID || gotPost.Body != replyPost.Body || len(gotPost.Quotes) != 1 {
+		t.Fatalf("got reply post = %+v, want %+v", gotPost, replyPost)
 	}
 
 	gotTask, err := s.TaskByID(ctx, task.ID)
@@ -181,4 +232,17 @@ func TestAgentStoreIntegration(t *testing.T) {
 
 func ptr(s string) *string {
 	return &s
+}
+
+func jsonObjectsEqual(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var left map[string]any
+	var right map[string]any
+	if err := json.Unmarshal(a, &left); err != nil {
+		t.Fatalf("decode json object %s: %v", a, err)
+	}
+	if err := json.Unmarshal(b, &right); err != nil {
+		t.Fatalf("decode json object %s: %v", b, err)
+	}
+	return len(left) == len(right) && left["confidence"] == right["confidence"]
 }

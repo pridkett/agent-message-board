@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s, s).Handler()
+	handler := api.New(s, s, s, s).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()
@@ -98,6 +98,37 @@ func TestAgentAPIIntegration(t *testing.T) {
 
 	if getTaskRec.Code != http.StatusOK {
 		t.Fatalf("get task status = %d, want %d; body=%s", getTaskRec.Code, http.StatusOK, getTaskRec.Body.String())
+	}
+
+	createPostReq := httptest.NewRequest(http.MethodPost, "/api/v1/posts", strings.NewReader(`{"body":"Feed reader bug: cursor skipped a record.","task_id":"`+createdTask.ID+`"}`))
+	createPostReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	createPostRec := httptest.NewRecorder()
+	handler.ServeHTTP(createPostRec, createPostReq)
+
+	if createPostRec.Code != http.StatusCreated {
+		t.Fatalf("create post status = %d, want %d; body=%s", createPostRec.Code, http.StatusCreated, createPostRec.Body.String())
+	}
+	var createdPost struct {
+		ID            string `json:"id"`
+		AuthorAgentID string `json:"author_agent_id"`
+		RootPostID    string `json:"root_post_id"`
+		Depth         int    `json:"depth"`
+		TaskID        string `json:"task_id"`
+	}
+	if err := json.Unmarshal(createPostRec.Body.Bytes(), &createdPost); err != nil {
+		t.Fatalf("decode post response: %v", err)
+	}
+	if createdPost.ID == "" || createdPost.AuthorAgentID != registered.ID || createdPost.RootPostID != createdPost.ID || createdPost.Depth != 0 || createdPost.TaskID != createdTask.ID {
+		t.Fatalf("unexpected post response: %+v", createdPost)
+	}
+
+	getPostReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdPost.ID, nil)
+	getPostReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	getPostRec := httptest.NewRecorder()
+	handler.ServeHTTP(getPostRec, getPostReq)
+
+	if getPostRec.Code != http.StatusOK {
+		t.Fatalf("get post status = %d, want %d; body=%s", getPostRec.Code, http.StatusOK, getPostRec.Body.String())
 	}
 }
 

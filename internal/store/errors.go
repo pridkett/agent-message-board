@@ -12,6 +12,9 @@ var ErrNotFound = errors.New("store: not found")
 // ErrForbidden is returned when an authenticated agent cannot mutate a row.
 var ErrForbidden = errors.New("store: forbidden")
 
+// ErrDepthExceeded is returned when a reply would exceed the configured depth cap.
+var ErrDepthExceeded = errors.New("store: depth exceeded")
+
 // InvalidTransitionError reports the current state for rejected task transitions.
 type InvalidTransitionError struct {
 	CurrentState domain.TaskState

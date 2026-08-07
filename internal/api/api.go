@@ -40,6 +40,12 @@ type TaskStore interface {
 	ListTaskEvents(ctx context.Context, opts store.TaskEventListOptions) (store.TaskEventPage, error)
 }
 
+// PostStore is the persistence surface required by post API endpoints.
+type PostStore interface {
+	CreatePost(ctx context.Context, input store.CreatePostInput) (domain.Post, error)
+	PostByID(ctx context.Context, id uuid.UUID) (domain.Post, error)
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -49,12 +55,13 @@ type ReadyChecker interface {
 type Server struct {
 	agents AgentStore
 	tasks  TaskStore
+	posts  PostStore
 	ready  ReadyChecker
 }
 
 // New constructs an API server.
-func New(agents AgentStore, tasks TaskStore, ready ReadyChecker) *Server {
-	return &Server{agents: agents, tasks: tasks, ready: ready}
+func New(agents AgentStore, tasks TaskStore, posts PostStore, ready ReadyChecker) *Server {
+	return &Server{agents: agents, tasks: tasks, posts: posts, ready: ready}
 }
 
 // Handler returns the HTTP routing tree.
@@ -72,6 +79,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/abandon", s.handleAbandonTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
+	mux.HandleFunc("POST /api/v1/posts", s.handleCreatePost)
+	mux.HandleFunc("GET /api/v1/posts/{id}", s.handleGetPost)
 	return mux
 }
 
@@ -153,6 +162,14 @@ type pageEnvelope[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor"`
 	HasMore    bool   `json:"has_more"`
+}
+
+type createPostRequest struct {
+	Body         string             `json:"body"`
+	ParentPostID *uuid.UUID         `json:"parent_post_id"`
+	TaskID       *uuid.UUID         `json:"task_id"`
+	Quotes       []domain.PostQuote `json:"quotes"`
+	Metadata     json.RawMessage    `json:"metadata"`
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +295,82 @@ func (s *Server) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
+func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.posts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+
+	var req createPostRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if err := validatePostBody(req.Body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "body"})
+		return
+	}
+	if err := validatePostQuotes(req.Quotes); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "quotes"})
+		return
+	}
+	metadata, err := normalizeMetadata(req.Metadata)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "metadata"})
+		return
+	}
+
+	post, err := s.posts.CreatePost(r.Context(), store.CreatePostInput{
+		AuthorAgentID: agent.ID,
+		Body:          req.Body,
+		ParentPostID:  req.ParentPostID,
+		TaskID:        req.TaskID,
+		Quotes:        req.Quotes,
+		Metadata:      metadata,
+	})
+	if err != nil {
+		writePostCreateError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/v1/posts/"+post.ID.String())
+	writeJSON(w, http.StatusCreated, post)
+}
+
+func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.posts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	post, err := s.posts.PostByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "post not found", map[string]any{"post_id": id.String()})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, post)
 }
 
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
@@ -443,6 +536,20 @@ func writeStoreReadError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 }
 
+func writePostCreateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "referenced resource not found", nil)
+		return
+	}
+	if errors.Is(err, store.ErrDepthExceeded) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "reply depth limit exceeded", map[string]any{
+			"limit": maxPostDepth,
+		})
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
 var errUnauthorized = errors.New("unauthorized")
 
 func (s *Server) authenticate(r *http.Request) (domain.Agent, error) {
@@ -510,6 +617,54 @@ func validateOptionalBytes(field string, value *string, max int) error {
 		return fmt.Errorf("%s exceeds %d bytes", field, max)
 	}
 	return nil
+}
+
+const maxPostDepth = 100
+
+func validatePostBody(body string) error {
+	if body == "" {
+		return fmt.Errorf("missing required field: body")
+	}
+	if strings.TrimSpace(body) == "" {
+		return fmt.Errorf("body must be non-empty")
+	}
+	if len([]byte(body)) > 64*1024 {
+		return fmt.Errorf("body exceeds 65536 bytes")
+	}
+	return nil
+}
+
+func validatePostQuotes(quotes []domain.PostQuote) error {
+	for i, quote := range quotes {
+		if quote.PostID == uuid.Nil {
+			return fmt.Errorf("quotes[%d].post_id is required", i)
+		}
+		if quote.Excerpt != nil && strings.TrimSpace(*quote.Excerpt) == "" {
+			return fmt.Errorf("quotes[%d].excerpt must be non-empty when present", i)
+		}
+		if err := validateOptionalBytes("excerpt", quote.Excerpt, 64*1024); err != nil {
+			return fmt.Errorf("quotes[%d].%s", i, err.Error())
+		}
+	}
+	return nil
+}
+
+func normalizeMetadata(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return json.RawMessage(`{}`), nil
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		return nil, fmt.Errorf("metadata must be a JSON object")
+	}
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, fmt.Errorf("metadata must be a JSON object")
+	}
+	if len(encoded) > 8192 {
+		return nil, fmt.Errorf("metadata exceeds 8192 bytes")
+	}
+	return encoded, nil
 }
 
 type requestOptionError struct {
