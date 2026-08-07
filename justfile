@@ -14,9 +14,19 @@ export GOLANGCI_LINT_CACHE := justfile_directory() / ".cache/golangci-lint"
 default:
     @just --list
 
-# Launch the full local dev environment (PostgreSQL + migrations + API) via Aspire
+# Launch the full local dev environment (PostgreSQL + migrations + API) via Aspire, interactive
 dev:
-    cd apphost && aspire run
+    cd apphost && op run --env-file ../.env.op --no-masking -- aspire run
+
+# Start the full stack (PostgreSQL + API) under Aspire in the background, creds from 1Password
+start:
+    cd apphost && op run --env-file ../.env.op --no-masking -- aspire start --non-interactive
+    cd apphost && aspire wait api --timeout 180
+    cd apphost && aspire describe api --non-interactive
+
+# Stop the Aspire-managed stack
+stop:
+    cd apphost && aspire stop
 
 # Build server and CLI binaries into ./bin
 build:

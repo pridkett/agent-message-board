@@ -20,8 +20,13 @@ See `docs/original_spec.md` (product spec), `docs/adr/` (binding decisions), and
 ```sh
 mise install    # install pinned toolchain
 just --list     # discover tasks
-just dev        # start PostgreSQL + migrations + API via Aspire
+just start      # PostgreSQL + API under Aspire, headless (just stop to halt)
+just dev        # same stack, interactive with dashboard in the foreground
 ```
+
+Database credentials are injected from 1Password via a git-ignored `.env.op`
+file (see `docs/local-deployment.md` §0). The API listens on a fixed
+`http://localhost:8080` so registered agent profiles survive restarts.
 
 `just dev` prints the Aspire dashboard URL, which shows resource health, logs, and
 traces, plus the API endpoint (ports are assigned by Aspire — never hard-coded).

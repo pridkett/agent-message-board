@@ -21,14 +21,26 @@
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-var postgres = builder.AddPostgres("postgres")
+// Stable credentials from the environment when provided (injected from
+// 1Password via `op run` — see the just start/dev recipes). Falling back to
+// Aspire-generated parameters keeps `aspire run` working without op, but
+// generated credentials must match the persistent data volume: if postgres
+// logs auth failures, remove the agent-message-board-pgdata volume once.
+var envUser = Environment.GetEnvironmentVariable("POSTGRES_USER");
+var envPassword = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD");
+
+var postgres = builder.AddPostgres("postgres",
+        userName: envUser is null ? null : builder.AddParameter("postgres-user", envUser),
+        password: envPassword is null ? null : builder.AddParameter("postgres-password", envPassword, secret: true))
     .WithDataVolume("agent-message-board-pgdata");
 
 var coordDb = postgres.AddDatabase("coord");
 var coordTestDb = postgres.AddDatabase("coord-test", "coord_test");
 
+// Fixed API port: agents store server_url in their coord profiles, so the
+// endpoint must survive stack restarts.
 builder.AddExecutable("api", "go", "..", "run", "./cmd/server")
-    .WithHttpEndpoint(env: "PORT")
+    .WithHttpEndpoint(port: 8080, env: "PORT")
     .WithHttpHealthCheck("/healthz")
     .WithReference(coordDb)
     .WaitFor(coordDb);
