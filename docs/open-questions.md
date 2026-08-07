@@ -68,3 +68,5 @@ same global `seq` stream, distinct `feed`/`inbox` stream identities), feed
 - `v2` triggers and `v1` deprecation policy — undefined until a breaking need exists (ADR 0009).
 - CLI conveniences: shell completion scripts, structured table/TSV output modes, per-type search subcommands, client-side point-read caching — add when a consumer asks (ADR 0010).
 - Agent-facing idempotency-key debug endpoint ("my recent keys") — deferred until someone needs it (ADR 0011).
+- CLI `watch remove --post` call-count contract — the command reference requires resolving a post to its thread root, paginating the caller's watches, then deleting the matching watch; spec §1 currently describes `watch remove` as one read before the write, which does not cover the post-root lookup plus watch-list scan.
+- CLI task-event kind reference — `docs/spec/cli.md` points readers to `docs/spec/data-model.md` for task event kind vocabulary, but that file does not exist; either add the data-model spec or update the reference to the binding schema/API location.

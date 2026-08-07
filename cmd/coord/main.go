@@ -125,6 +125,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
 	case "search":
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	case "task":
+		return runTask(remaining[1:], globals, stdout, stderr, env, client)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
 	}
@@ -237,7 +239,7 @@ func runRegister(args []string, g globals, stdout, stderr io.Writer, env []strin
 		return 2, errors.New("error: register requires --server or COORD_SERVER_URL")
 	}
 	body, _ := json.Marshal(map[string]string{"name": name})
-	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/agents", nil, body, "")
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/agents", nil, body, "", "")
 	if status < 200 || status > 299 {
 		return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 	}
@@ -285,7 +287,7 @@ func runSimpleGet(args []string, g globals, stdout, stderr io.Writer, env []stri
 	if err != nil {
 		return 2, err
 	}
-	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, path, nil, nil, rc.Profile.Token)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, path, nil, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
 
@@ -307,7 +309,7 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 			flags.values.Set("cursor", slot.Cursor)
 		}
 	}
-	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token, "")
 	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
 	if code != 0 || !flags.sinceLast || flags.noSave {
 		return code, nil
@@ -400,7 +402,162 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 	if err != nil {
 		return 2, err
 	}
-	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/search", values, nil, rc.Profile.Token)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/search", values, nil, rc.Profile.Token, "")
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTask(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("error: task requires a subcommand")
+	}
+	rc, err := resolve(g, env, true)
+	if err != nil {
+		return 2, err
+	}
+	switch args[0] {
+	case "create":
+		return runTaskCreate(args[1:], rc, stdout, stderr, client)
+	case "get":
+		return runTaskPointGet(args[1:], rc, stdout, stderr, client, "")
+	case "list":
+		return runTaskList(args[1:], rc, stdout, stderr, client)
+	case "update":
+		return runTaskUpdate(args[1:], rc, stdout, stderr, client)
+	case "complete":
+		return runTaskSummaryWrite(args[1:], rc, stdout, stderr, client, "complete", true)
+	case "abandon":
+		return runTaskSummaryWrite(args[1:], rc, stdout, stderr, client, "abandon", false)
+	case "reopen":
+		return runTaskReopen(args[1:], rc, stdout, stderr, client)
+	case "posts", "artifacts", "history":
+		return runTaskPage(args[0], args[1:], rc, stdout, stderr, client)
+	default:
+		return 2, fmt.Errorf("error: unknown task subcommand %q", args[0])
+	}
+}
+
+func runTaskCreate(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	title, body, err := parseTaskCreateArgs(args)
+	if err != nil {
+		return 2, err
+	}
+	payload := map[string]any{"title": title}
+	if body.set {
+		payload["description"] = body.value
+	}
+	encoded, _ := json.Marshal(payload)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/tasks", nil, encoded, rc.Profile.Token, uuid.NewString())
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskPointGet(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, suffix string) (int, error) {
+	if len(args) != 1 {
+		return 2, errors.New("error: task get requires TASK_ID")
+	}
+	taskID, err := parseUUIDArg(args[0], "TASK_ID")
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/tasks/"+taskID+suffix, nil, nil, rc.Profile.Token, "")
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskList(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	values, err := parseTaskListFlags(args)
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/tasks", values, nil, rc.Profile.Token, "")
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskUpdate(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("error: task update requires TASK_ID")
+	}
+	taskID, err := parseUUIDArg(args[0], "TASK_ID")
+	if err != nil {
+		return 2, err
+	}
+	title, body, err := parseTaskUpdateArgs(args[1:])
+	if err != nil {
+		return 2, err
+	}
+	if title == nil && !body.set {
+		return 2, errors.New("error: task update requires --title or --description, --description-file, or --stdin")
+	}
+	payload := map[string]any{}
+	if title != nil {
+		payload["title"] = *title
+	}
+	if body.set {
+		payload["description"] = body.value
+	}
+	encoded, _ := json.Marshal(payload)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPatch, rc.Profile.ServerURL, "/api/v1/tasks/"+taskID, nil, encoded, rc.Profile.Token, uuid.NewString())
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskSummaryWrite(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, action string, required bool) (int, error) {
+	if len(args) == 0 {
+		return 2, fmt.Errorf("error: task %s requires TASK_ID", action)
+	}
+	taskID, err := parseUUIDArg(args[0], "TASK_ID")
+	if err != nil {
+		return 2, err
+	}
+	field := bodyField{inline: "--summary", file: "--summary-file"}
+	if action == "abandon" {
+		field = bodyField{inline: "--reason", file: "--reason-file"}
+	}
+	body, err := parseBodyField(args[1:], field)
+	if err != nil {
+		return 2, err
+	}
+	if required && (!body.set || strings.TrimSpace(body.value) == "") {
+		return 2, errors.New("error: task complete requires a summary: pass --summary, --summary-file, or --stdin")
+	}
+	if body.set && strings.TrimSpace(body.value) == "" {
+		return 2, fmt.Errorf("error: task %s summary must be non-empty", action)
+	}
+	payload := map[string]any{}
+	if body.set {
+		payload["summary"] = body.value
+	}
+	encoded, _ := json.Marshal(payload)
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/tasks/"+taskID+"/"+action, nil, encoded, rc.Profile.Token, uuid.NewString())
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskReopen(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	if len(args) != 1 {
+		return 2, errors.New("error: task reopen requires TASK_ID")
+	}
+	taskID, err := parseUUIDArg(args[0], "TASK_ID")
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/tasks/"+taskID+"/reopen", nil, []byte(`{}`), rc.Profile.Token, uuid.NewString())
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runTaskPage(kind string, args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	if len(args) == 0 {
+		return 2, fmt.Errorf("error: task %s requires TASK_ID", kind)
+	}
+	taskID, err := parseUUIDArg(args[0], "TASK_ID")
+	if err != nil {
+		return 2, err
+	}
+	values, err := parseLimitCursorFlags(args[1:])
+	if err != nil {
+		return 2, err
+	}
+	pathKind := kind
+	if kind == "history" {
+		pathKind = "events"
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/tasks/"+taskID+"/"+pathKind, values, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
 
@@ -535,7 +692,285 @@ func readConfig(path string) (cliConfig, error) {
 	return cfg, nil
 }
 
-func doJSON(ctx context.Context, client *http.Client, g globals, method, serverURL, path string, query url.Values, body []byte, token string) (int, []byte, bool) {
+type parsedBody struct {
+	value string
+	set   bool
+}
+
+type bodyField struct {
+	inline string
+	file   string
+}
+
+func parseTaskCreateArgs(args []string) (string, parsedBody, error) {
+	var title string
+	bodyArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--title":
+			if title != "" {
+				return "", parsedBody{}, errors.New("error: --title may appear only once")
+			}
+			v, err := readValue()
+			if err != nil {
+				return "", parsedBody{}, err
+			}
+			title = v
+		case "--description", "--description-file", "--stdin":
+			var err error
+			bodyArgs, err = appendBodyFlag(bodyArgs, name, value, hasValue, readValue)
+			if err != nil {
+				return "", parsedBody{}, err
+			}
+		default:
+			return "", parsedBody{}, fmt.Errorf("error: unknown task create flag %s", name)
+		}
+	}
+	if strings.TrimSpace(title) == "" {
+		return "", parsedBody{}, errors.New("error: --title is required")
+	}
+	body, err := parseBodyField(bodyArgs, bodyField{inline: "--description", file: "--description-file"})
+	return title, body, err
+}
+
+func parseTaskUpdateArgs(args []string) (*string, parsedBody, error) {
+	var title *string
+	bodyArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--title":
+			if title != nil {
+				return nil, parsedBody{}, errors.New("error: --title may appear only once")
+			}
+			v, err := readValue()
+			if err != nil {
+				return nil, parsedBody{}, err
+			}
+			title = &v
+		case "--description", "--description-file", "--stdin":
+			var err error
+			bodyArgs, err = appendBodyFlag(bodyArgs, name, value, hasValue, readValue)
+			if err != nil {
+				return nil, parsedBody{}, err
+			}
+		default:
+			return nil, parsedBody{}, fmt.Errorf("error: unknown task update flag %s", name)
+		}
+	}
+	body, err := parseBodyField(bodyArgs, bodyField{inline: "--description", file: "--description-file"})
+	return title, body, err
+}
+
+func appendBodyFlag(out []string, name, value string, hasValue bool, readValue func() (string, error)) ([]string, error) {
+	out = append(out, name)
+	if name == "--stdin" {
+		return out, nil
+	}
+	if hasValue {
+		out = append(out, value)
+		return out, nil
+	}
+	v, err := readValue()
+	if err != nil {
+		return nil, err
+	}
+	return append(out, v), nil
+}
+
+func parseBodyField(args []string, field bodyField) (parsedBody, error) {
+	var body parsedBody
+	source := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		claim := func(label string) error {
+			if source != "" {
+				return fmt.Errorf("error: %s, %s, and --stdin are mutually exclusive", field.inline, field.file)
+			}
+			source = label
+			return nil
+		}
+		switch name {
+		case field.inline:
+			if err := claim(field.inline); err != nil {
+				return parsedBody{}, err
+			}
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return parsedBody{}, fmt.Errorf("error: %s requires a value", field.inline)
+				}
+				value = args[i]
+			}
+			body = parsedBody{value: value, set: true}
+		case field.file:
+			if err := claim(field.file); err != nil {
+				return parsedBody{}, err
+			}
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return parsedBody{}, fmt.Errorf("error: %s requires a value", field.file)
+				}
+				value = args[i]
+			}
+			content, err := readBodyPath(value)
+			if err != nil {
+				return parsedBody{}, err
+			}
+			body = parsedBody{value: content, set: true}
+		case "--stdin":
+			if err := claim("--stdin"); err != nil {
+				return parsedBody{}, err
+			}
+			content, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return parsedBody{}, fmt.Errorf("error: could not read stdin: %w", err)
+			}
+			body = parsedBody{value: string(content), set: true}
+		default:
+			return parsedBody{}, fmt.Errorf("error: unknown body flag %s", name)
+		}
+	}
+	return body, nil
+}
+
+func readBodyPath(path string) (string, error) {
+	if path == "-" {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return "", fmt.Errorf("error: could not read stdin: %w", err)
+		}
+		return string(data), nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("error: could not read %s: %w", path, err)
+	}
+	return string(data), nil
+}
+
+func parseTaskListFlags(args []string) (url.Values, error) {
+	values := url.Values{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--state":
+			v, err := readValue()
+			if err != nil {
+				return nil, err
+			}
+			if v != "active" && v != "completed" && v != "abandoned" {
+				return nil, errors.New("error: --state must be active, completed, or abandoned")
+			}
+			values.Add("state", v)
+		case "--owner":
+			v, err := readValue()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := uuid.Parse(v); err != nil {
+				return nil, errors.New("error: --owner must be a UUID")
+			}
+			values.Set("owner", v)
+		case "--limit":
+			v, err := positiveIntFlag(name, readValue)
+			if err != nil {
+				return nil, err
+			}
+			values.Set("limit", v)
+		case "--cursor":
+			v, err := readValue()
+			if err != nil {
+				return nil, err
+			}
+			values.Set("cursor", v)
+		default:
+			return nil, fmt.Errorf("error: unknown task list flag %s", name)
+		}
+	}
+	return values, nil
+}
+
+func parseLimitCursorFlags(args []string) (url.Values, error) {
+	values := url.Values{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--limit":
+			v, err := positiveIntFlag(name, readValue)
+			if err != nil {
+				return nil, err
+			}
+			values.Set("limit", v)
+		case "--cursor":
+			v, err := readValue()
+			if err != nil {
+				return nil, err
+			}
+			values.Set("cursor", v)
+		default:
+			return nil, fmt.Errorf("error: unknown pagination flag %s", name)
+		}
+	}
+	return values, nil
+}
+
+func parseUUIDArg(value, name string) (string, error) {
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		return "", fmt.Errorf("error: %s must be a UUID", name)
+	}
+	return parsed.String(), nil
+}
+
+func doJSON(ctx context.Context, client *http.Client, g globals, method, serverURL, path string, query url.Values, body []byte, token, idempotencyKey string) (int, []byte, bool) {
 	attempts := g.Retries
 	if attempts == 0 {
 		attempts = 1
@@ -559,6 +994,9 @@ func doJSON(ctx context.Context, client *http.Client, g globals, method, serverU
 		req.Header.Set("Accept", "application/json")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if idempotencyKey != "" {
+			req.Header.Set("Idempotency-Key", idempotencyKey)
 		}
 		resp, err := client.Do(req)
 		cancel()

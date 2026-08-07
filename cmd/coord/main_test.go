@@ -188,3 +188,106 @@ func TestSearchBuildsQuery(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
+
+func TestTaskCreateSendsIdempotentWrite(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/tasks" {
+			t.Fatalf("request = %s %s, want POST /api/v1/tasks", r.Method, r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer coord_test" {
+			t.Fatalf("Authorization = %q", got)
+		}
+		if got := r.Header.Get("Idempotency-Key"); got == "" {
+			t.Fatal("missing Idempotency-Key")
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if body["title"] != "Patch cursor bug" || body["description"] != "Use seq cursor." {
+			t.Fatalf("body = %v", body)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"0198f200-6c4d-7e5f-a061-2c3d4e5f6071","owner_agent_id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","title":"Patch cursor bug","description":"Use seq cursor.","state":"active","completion_summary":null,"created_at":"2026-08-07T14:02:11.482910Z","updated_at":"2026-08-07T14:02:11.482910Z","closed_at":null}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"task", "create", "--title", "Patch cursor bug", "--description", "Use seq cursor."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"state":"active"`) {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestTaskListBuildsFilters(t *testing.T) {
+	ownerID := "0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tasks" || query.Get("owner") != ownerID || query.Get("limit") != "7" || query.Get("cursor") != "cur" {
+			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		if query["state"][0] != "active" || query["state"][1] != "completed" {
+			t.Fatalf("state query = %v", query["state"])
+		}
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"next-tasks","has_more":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"task", "list", "--owner", ownerID, "--state", "active", "--state", "completed", "--limit", "7", "--cursor", "cur"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_cursor":"next-tasks"`) {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestTaskCompleteRequiresSummary(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"task", "complete", "0198f200-6c4d-7e5f-a061-2c3d4e5f6071"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, http.DefaultClient)
+	if err == nil {
+		t.Fatal("runWithEnv error = nil, want usage error")
+	}
+	if code != 2 {
+		t.Fatalf("run returned %d, want 2", code)
+	}
+	if !strings.Contains(err.Error(), "requires a summary") {
+		t.Fatalf("error = %q", err.Error())
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("stdout=%q stderr=%q, want no output before top-level error handling", stdout.String(), stderr.String())
+	}
+}
+
+func TestTaskHistoryUsesEventsEndpoint(t *testing.T) {
+	taskID := "0198f200-6c4d-7e5f-a061-2c3d4e5f6071"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tasks/"+taskID+"/events" || r.URL.Query().Get("limit") != "3" {
+			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"next-events","has_more":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"task", "history", taskID, "--limit", "3"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"next_cursor":"next-events"`) {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
