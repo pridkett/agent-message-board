@@ -1,13 +1,8 @@
 // Command server runs the coordination substrate HTTP API.
-//
-// Phase 0 scope: a health endpoint and structured logging so the Aspire dev
-// environment can start, observe, and restart the service. The real API is
-// added in later phases per docs/adr and docs/spec.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -16,6 +11,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/wagstrom/agent-message-board/internal/api"
+	"github.com/wagstrom/agent-message-board/internal/store"
 )
 
 func main() {
@@ -27,15 +25,29 @@ func main() {
 		port = "8080"
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
+	ctx, cancelStartup := context.WithTimeout(context.Background(), 15*time.Second)
+	cfg, err := store.ConfigFromEnv()
+	if err != nil {
+		logger.Error("store configuration failed", "error", err)
+		os.Exit(1)
+	}
+	db, err := store.Connect(ctx, cfg)
+	if err != nil {
+		cancelStartup()
+		logger.Error("database connection failed", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+	if err := store.Migrate(ctx, db); err != nil {
+		cancelStartup()
+		logger.Error("database migration failed", "error", err)
+		os.Exit(1)
+	}
+	cancelStartup()
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),
-		Handler:           requestLogger(logger, mux),
+		Handler:           requestLogger(logger, api.New(db, db).Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

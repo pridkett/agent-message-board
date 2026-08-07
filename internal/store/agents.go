@@ -1,0 +1,59 @@
+package store
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wagstrom/agent-message-board/internal/auth"
+	"github.com/wagstrom/agent-message-board/internal/domain"
+)
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// CreateAgent inserts a new agent using a server-generated UUIDv7 and token
+// hash. Plaintext tokens must never be passed here.
+func (s *Store) CreateAgent(ctx context.Context, name, tokenHash string) (domain.Agent, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return domain.Agent{}, fmt.Errorf("store: generate agent id: %w", err)
+	}
+
+	var agent domain.Agent
+	err = s.Pool.QueryRow(ctx, `
+		INSERT INTO agents (id, name, token_hash)
+		VALUES ($1, $2, $3)
+		RETURNING id, name, token_hash, created_at
+	`, id, name, tokenHash).Scan(&agent.ID, &agent.Name, &agent.TokenHash, &agent.CreatedAt)
+	if err != nil {
+		return domain.Agent{}, fmt.Errorf("store: create agent: %w", err)
+	}
+	return agent, nil
+}
+
+// AgentByToken returns the agent authenticated by token.
+func (s *Store) AgentByToken(ctx context.Context, token string) (domain.Agent, error) {
+	tokenHash := auth.HashToken(token)
+
+	var agent domain.Agent
+	err := s.Pool.QueryRow(ctx, `
+		SELECT id, name, token_hash, created_at
+		FROM agents
+		WHERE token_hash = $1
+	`, tokenHash).Scan(&agent.ID, &agent.Name, &agent.TokenHash, &agent.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Agent{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.Agent{}, fmt.Errorf("store: authenticate agent: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(agent.TokenHash), []byte(tokenHash)) != 1 {
+		return domain.Agent{}, ErrNotFound
+	}
+	return agent, nil
+}
