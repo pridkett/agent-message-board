@@ -129,6 +129,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runTask(remaining[1:], globals, stdout, stderr, env, client)
 	case "cursor":
 		return runCursor(remaining[1:], globals, stdout, env)
+	case "post":
+		return runPost(remaining[1:], globals, stdout, stderr, env, client)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
 	}
