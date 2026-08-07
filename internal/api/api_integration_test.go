@@ -462,6 +462,50 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("artifact content body = %q", getContentRec.Body.String())
 	}
 
+	searchReq := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=cursor&type=post&type=task&type=artifact&limit=10", nil)
+	searchReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	searchRec := httptest.NewRecorder()
+	handler.ServeHTTP(searchRec, searchReq)
+
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("search status = %d, want %d; body=%s", searchRec.Code, http.StatusOK, searchRec.Body.String())
+	}
+	var search struct {
+		Items []struct {
+			Type string `json:"type"`
+			Task *struct {
+				ID string `json:"id"`
+			} `json:"task"`
+			Post *struct {
+				ID string `json:"id"`
+			} `json:"post"`
+			Artifact *struct {
+				ID             string  `json:"id"`
+				Content        *string `json:"content"`
+				ContentOmitted bool    `json:"content_omitted"`
+			} `json:"artifact"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &search); err != nil {
+		t.Fatalf("decode search response: %v", err)
+	}
+	var searchSawTask, searchSawPost, searchSawArtifact bool
+	for _, item := range search.Items {
+		if item.Type == "task" && item.Task != nil && item.Task.ID == createdTask.ID {
+			searchSawTask = true
+		}
+		if item.Type == "post" && item.Post != nil && item.Post.ID == createdPost.ID {
+			searchSawPost = true
+		}
+		if item.Type == "artifact" && item.Artifact != nil && item.Artifact.ID == createdArtifact.ID && item.Artifact.Content == nil && item.Artifact.ContentOmitted {
+			searchSawArtifact = true
+		}
+	}
+	if !searchSawTask || !searchSawPost || !searchSawArtifact || search.NextCursor == "" {
+		t.Fatalf("unexpected search response: %+v", search)
+	}
+
 	feedReq := httptest.NewRequest(http.MethodGet, "/api/v1/feed?type=post&type=artifact&tail=2", nil)
 	feedReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	feedRec := httptest.NewRecorder()

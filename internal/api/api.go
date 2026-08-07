@@ -3,6 +3,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +83,11 @@ type FeedStore interface {
 	ListAgentActivity(ctx context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error)
 }
 
+// SearchStore is the persistence surface required by search endpoints.
+type SearchStore interface {
+	Search(ctx context.Context, opts store.SearchListOptions) (store.SearchPage, error)
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -93,12 +101,17 @@ type Server struct {
 	artifacts ArtifactStore
 	watches   WatchStore
 	feed      FeedStore
+	search    SearchStore
 	ready     ReadyChecker
 }
 
 // New constructs an API server.
 func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, feed FeedStore, ready ReadyChecker) *Server {
-	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, ready: ready}
+	var search SearchStore
+	if candidate, ok := feed.(SearchStore); ok {
+		search = candidate
+	}
+	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready}
 }
 
 // Handler returns the HTTP routing tree.
@@ -139,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
 	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
+	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	return mux
 }
 
@@ -356,6 +370,14 @@ type feedItemResponse struct {
 	Task      *domain.Task       `json:"task,omitempty"`
 	TaskEvent *domain.TaskEvent  `json:"task_event,omitempty"`
 	Artifact  *artifactResponse  `json:"artifact,omitempty"`
+}
+
+type searchItemResponse struct {
+	Type     store.SearchItemType `json:"type"`
+	Post     *domain.Post         `json:"post,omitempty"`
+	Task     *domain.Task         `json:"task,omitempty"`
+	Artifact *artifactResponse    `json:"artifact,omitempty"`
+	Agent    *domain.Agent        `json:"agent,omitempty"`
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -1033,6 +1055,30 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeFeedPage(w, page)
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.search == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	opts, err := parseSearchListOptions(r)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.search.Search(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writeSearchPage(w, page)
 }
 
 func (s *Server) handleListAgentActivity(w http.ResponseWriter, r *http.Request) {
@@ -1910,6 +1956,186 @@ func parseFeedListOptions(r *http.Request) (store.FeedListOptions, error) {
 	}, nil
 }
 
+func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
+	values := r.URL.Query()
+	for key := range values {
+		switch key {
+		case "q", "type", "author", "task", "state", "created_after", "created_before", "limit", "cursor":
+		default:
+			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
+		}
+	}
+
+	qValues := values["q"]
+	if len(qValues) != 1 {
+		return store.SearchListOptions{}, requestOptionError{Message: "q is required", Field: "q"}
+	}
+	query := strings.TrimSpace(qValues[0])
+	if query == "" {
+		return store.SearchListOptions{}, requestOptionError{Message: "q must be non-empty", Field: "q"}
+	}
+
+	limit := 20
+	if limitValues := values["limit"]; len(limitValues) > 0 {
+		if len(limitValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "limit may appear only once", Field: "limit"}
+		}
+		parsedLimit, err := strconv.Atoi(limitValues[0])
+		if err != nil || parsedLimit < 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "limit must be an integer greater than zero", Field: "limit"}
+		}
+		limit = parsedLimit
+		if limit > 100 {
+			limit = 100
+		}
+	}
+
+	types := []store.SearchItemType{}
+	typeAllowed := map[store.SearchItemType]bool{}
+	for _, value := range values["type"] {
+		typ := store.SearchItemType(value)
+		if typ != store.SearchItemPost && typ != store.SearchItemTask && typ != store.SearchItemArtifact && typ != store.SearchItemAgent {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid type filter", Field: "type"}
+		}
+		types = append(types, typ)
+		typeAllowed[typ] = true
+	}
+
+	var author *uuid.UUID
+	if authorValues := values["author"]; len(authorValues) > 0 {
+		if len(authorValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "author filter may appear only once", Field: "author"}
+		}
+		parsedAuthor, err := uuid.Parse(authorValues[0])
+		if err != nil {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid author UUID", Field: "author"}
+		}
+		author = &parsedAuthor
+	}
+
+	var task *uuid.UUID
+	if taskValues := values["task"]; len(taskValues) > 0 {
+		if len(taskValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "task filter may appear only once", Field: "task"}
+		}
+		parsedTask, err := uuid.Parse(taskValues[0])
+		if err != nil {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid task UUID", Field: "task"}
+		}
+		task = &parsedTask
+	}
+
+	var state *domain.TaskState
+	if stateValues := values["state"]; len(stateValues) > 0 {
+		if len(stateValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "state filter may appear only once", Field: "state"}
+		}
+		parsedState := domain.TaskState(stateValues[0])
+		if parsedState != domain.TaskStateActive && parsedState != domain.TaskStateCompleted && parsedState != domain.TaskStateAbandoned {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid state filter", Field: "state"}
+		}
+		if len(typeAllowed) > 0 && !typeAllowed[store.SearchItemTask] {
+			return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "state filter requires task results", Field: "state"}
+		}
+		state = &parsedState
+	}
+
+	createdAfter, err := parseOptionalTime(values, "created_after")
+	if err != nil {
+		return store.SearchListOptions{}, err
+	}
+	createdBefore, err := parseOptionalTime(values, "created_before")
+	if err != nil {
+		return store.SearchListOptions{}, err
+	}
+
+	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore)
+	cursorValue := ""
+	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
+		if len(cursorValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "cursor may appear only once", Field: "cursor"}
+		}
+		cursorValue = cursorValues[0]
+	}
+	cursor, err := store.DecodeCursor("search", cursorValue)
+	if err != nil {
+		return store.SearchListOptions{}, requestOptionError{Code: "invalid_cursor", Message: "invalid cursor", Field: "cursor"}
+	}
+	if cursor.ID != "" && cursor.ID != fingerprint {
+		return store.SearchListOptions{}, requestOptionError{Code: "invalid_cursor", Message: "invalid cursor", Field: "cursor"}
+	}
+	cursor.ID = fingerprint
+
+	return store.SearchListOptions{
+		Query:         query,
+		Limit:         limit,
+		Cursor:        cursor,
+		Fingerprint:   fingerprint,
+		Types:         types,
+		Author:        author,
+		Task:          task,
+		State:         state,
+		CreatedAfter:  createdAfter,
+		CreatedBefore: createdBefore,
+	}, nil
+}
+
+func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
+	raw := values[key]
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 1 {
+		return nil, requestOptionError{Message: key + " filter may appear only once", Field: key}
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw[0])
+	if err != nil {
+		return nil, requestOptionError{Message: "invalid " + key + " timestamp", Field: key}
+	}
+	return &parsed, nil
+}
+
+func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time) string {
+	typeStrings := make([]string, len(types))
+	for i, typ := range types {
+		typeStrings[i] = string(typ)
+	}
+	sort.Strings(typeStrings)
+	payload := struct {
+		Query         string   `json:"q"`
+		Types         []string `json:"types"`
+		Author        string   `json:"author,omitempty"`
+		Task          string   `json:"task,omitempty"`
+		State         string   `json:"state,omitempty"`
+		CreatedAfter  string   `json:"created_after,omitempty"`
+		CreatedBefore string   `json:"created_before,omitempty"`
+	}{
+		Query: query,
+		Types: typeStrings,
+	}
+	if author != nil {
+		payload.Author = author.String()
+	}
+	if task != nil {
+		payload.Task = task.String()
+	}
+	if state != nil {
+		payload.State = string(*state)
+	}
+	if createdAfter != nil {
+		payload.CreatedAfter = createdAfter.UTC().Format(time.RFC3339Nano)
+	}
+	if createdBefore != nil {
+		payload.CreatedBefore = createdBefore.UTC().Format(time.RFC3339Nano)
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:8])
+}
+
 func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {
 	values := r.URL.Query()
 	for key := range values {
@@ -1979,6 +2205,14 @@ func writeFeedPage(w http.ResponseWriter, page store.FeedPage) {
 	writePage(w, items, page.NextCursor, page.HasMore)
 }
 
+func writeSearchPage(w http.ResponseWriter, page store.SearchPage) {
+	items := make([]searchItemResponse, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, searchItemToResponse(item))
+	}
+	writePage(w, items, page.NextCursor, page.HasMore)
+}
+
 func feedItemToResponse(item store.FeedItem) feedItemResponse {
 	response := feedItemResponse{
 		Type:      item.Type,
@@ -1989,6 +2223,23 @@ func feedItemToResponse(item store.FeedItem) feedItemResponse {
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)
 		response.Artifact = &artifact
+	}
+	return response
+}
+
+func searchItemToResponse(item store.SearchItem) searchItemResponse {
+	response := searchItemResponse{
+		Type: item.Type,
+		Post: item.Post,
+		Task: item.Task,
+	}
+	if item.Artifact != nil {
+		artifact := artifactToResponse(*item.Artifact, true)
+		response.Artifact = &artifact
+	}
+	if item.Agent != nil {
+		agent := publicAgent(*item.Agent)
+		response.Agent = &agent
 	}
 	return response
 }

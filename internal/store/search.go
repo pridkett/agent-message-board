@@ -1,0 +1,270 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/pridkett/agent-message-board/internal/domain"
+)
+
+// SearchItemType identifies the payload carried by a search result.
+type SearchItemType string
+
+const (
+	SearchItemPost     SearchItemType = "post"
+	SearchItemTask     SearchItemType = "task"
+	SearchItemArtifact SearchItemType = "artifact"
+	SearchItemAgent    SearchItemType = "agent"
+)
+
+// SearchListOptions controls bounded offset-paginated full-text search.
+type SearchListOptions struct {
+	Query         string
+	Limit         int
+	Cursor        Cursor
+	Fingerprint   string
+	Types         []SearchItemType
+	Author        *uuid.UUID
+	Task          *uuid.UUID
+	State         *domain.TaskState
+	CreatedAfter  *time.Time
+	CreatedBefore *time.Time
+}
+
+// SearchItem is one canonical payload in a search result page.
+type SearchItem struct {
+	Type     SearchItemType
+	Post     *domain.Post
+	Task     *domain.Task
+	Artifact *domain.Artifact
+	Agent    *domain.Agent
+}
+
+// SearchPage is one bounded offset-paginated search result page.
+type SearchPage struct {
+	Items      []SearchItem
+	NextCursor Cursor
+	HasMore    bool
+}
+
+type searchRow struct {
+	Type SearchItemType
+	ID   uuid.UUID
+}
+
+// Search returns ranked full-text results across requested entity types.
+func (s *Store) Search(ctx context.Context, opts SearchListOptions) (SearchPage, error) {
+	limit := opts.Limit
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := int(opts.Cursor.Seq)
+	if offset >= 1000 {
+		return SearchPage{
+			Items:      []SearchItem{},
+			NextCursor: Cursor{Stream: opts.Cursor.Stream, Seq: int64(offset), ID: opts.Fingerprint},
+			HasMore:    false,
+		}, nil
+	}
+	queryLimit := limit + 1
+	if offset+queryLimit > 1000 {
+		queryLimit = 1000 - offset
+	}
+
+	rows, err := s.querySearchRows(ctx, opts, queryLimit, offset)
+	if err != nil {
+		return SearchPage{}, err
+	}
+	return s.hydrateSearchPage(ctx, rows, limit, opts.Cursor.Stream, offset, opts.Fingerprint)
+}
+
+func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, limit, offset int) ([]searchRow, error) {
+	typeAllowed := searchTypes(opts.Types)
+	var author any
+	if opts.Author != nil {
+		author = *opts.Author
+	}
+	var task any
+	if opts.Task != nil {
+		task = *opts.Task
+	}
+	var state any
+	if opts.State != nil {
+		state = string(*opts.State)
+	}
+	var createdAfter any
+	if opts.CreatedAfter != nil {
+		createdAfter = *opts.CreatedAfter
+	}
+	var createdBefore any
+	if opts.CreatedBefore != nil {
+		createdBefore = *opts.CreatedBefore
+	}
+	args := []any{
+		opts.Query,
+		author,
+		task,
+		state,
+		createdAfter,
+		createdBefore,
+		limit,
+		offset,
+	}
+
+	var selects []string
+	if typeAllowed[SearchItemPost] {
+		selects = append(selects, `
+			SELECT 'post' AS item_type, posts.id, ts_rank(posts.search_vector, query.tsq) AS rank, posts.created_at
+			FROM posts, query
+			WHERE numnode(query.tsq) > 0
+				AND posts.search_vector @@ query.tsq
+				AND ($2::uuid IS NULL OR posts.author_agent_id = $2)
+				AND ($3::uuid IS NULL OR posts.task_id = $3)
+				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
+				AND ($6::timestamptz IS NULL OR posts.created_at < $6)`)
+	}
+	if typeAllowed[SearchItemTask] {
+		selects = append(selects, `
+			SELECT 'task' AS item_type, tasks.id, ts_rank(tasks.search_vector, query.tsq) AS rank, tasks.created_at
+			FROM tasks, query
+			WHERE numnode(query.tsq) > 0
+				AND tasks.search_vector @@ query.tsq
+				AND ($2::uuid IS NULL OR tasks.owner_agent_id = $2)
+				AND ($3::uuid IS NULL OR tasks.id = $3)
+				AND ($4::text IS NULL OR tasks.state = $4)
+				AND ($5::timestamptz IS NULL OR tasks.created_at >= $5)
+				AND ($6::timestamptz IS NULL OR tasks.created_at < $6)`)
+	}
+	if typeAllowed[SearchItemArtifact] {
+		selects = append(selects, `
+			SELECT 'artifact' AS item_type, artifacts.id, ts_rank(artifacts.search_vector, query.tsq) AS rank, artifacts.created_at
+			FROM artifacts, query
+			WHERE numnode(query.tsq) > 0
+				AND artifacts.search_vector @@ query.tsq
+				AND ($2::uuid IS NULL OR artifacts.author_agent_id = $2)
+				AND ($3::uuid IS NULL OR artifacts.task_id = $3)
+				AND ($5::timestamptz IS NULL OR artifacts.created_at >= $5)
+				AND ($6::timestamptz IS NULL OR artifacts.created_at < $6)`)
+	}
+	if typeAllowed[SearchItemAgent] {
+		selects = append(selects, `
+			SELECT 'agent' AS item_type, agents.id, ts_rank(agents.search_vector, query.tsq) AS rank, agents.created_at
+			FROM agents, query
+			WHERE numnode(query.tsq) > 0
+				AND agents.search_vector @@ query.tsq
+				AND ($2::uuid IS NULL OR agents.id = $2)
+				AND $3::uuid IS NULL
+				AND ($5::timestamptz IS NULL OR agents.created_at >= $5)
+				AND ($6::timestamptz IS NULL OR agents.created_at < $6)`)
+	}
+
+	if len(selects) == 0 {
+		return []searchRow{}, nil
+	}
+
+	rows, err := s.Pool.Query(ctx, `
+		WITH query AS (
+			SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+		),
+		search_items AS (
+			`+strings.Join(selects, "\nUNION ALL\n")+`
+		)
+		SELECT item_type, id
+		FROM search_items
+		ORDER BY rank DESC, created_at DESC, id ASC
+		LIMIT $7
+		OFFSET $8
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: search rows: %w", err)
+	}
+	defer rows.Close()
+
+	searchRows := []searchRow{}
+	for rows.Next() {
+		var row searchRow
+		if err := rows.Scan(&row.Type, &row.ID); err != nil {
+			return nil, fmt.Errorf("store: scan search row: %w", err)
+		}
+		searchRows = append(searchRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate search rows: %w", err)
+	}
+	return searchRows, nil
+}
+
+func (s *Store) hydrateSearchPage(ctx context.Context, rows []searchRow, limit int, stream string, offset int, fingerprint string) (SearchPage, error) {
+	pageRows := rows
+	if len(rows) > limit {
+		pageRows = rows[:limit]
+	}
+	items := make([]SearchItem, 0, len(pageRows))
+	for _, row := range pageRows {
+		item, err := s.hydrateSearchItem(ctx, row)
+		if err != nil {
+			return SearchPage{}, err
+		}
+		items = append(items, item)
+	}
+	nextOffset := offset + len(items)
+	return SearchPage{
+		Items:      items,
+		NextCursor: Cursor{Stream: stream, Seq: int64(nextOffset), ID: fingerprint},
+		HasMore:    len(rows) > limit && nextOffset < 1000,
+	}, nil
+}
+
+func (s *Store) hydrateSearchItem(ctx context.Context, row searchRow) (SearchItem, error) {
+	switch row.Type {
+	case SearchItemPost:
+		post, err := s.PostByID(ctx, row.ID)
+		if err != nil {
+			return SearchItem{}, err
+		}
+		return SearchItem{Type: row.Type, Post: &post}, nil
+	case SearchItemTask:
+		task, err := s.TaskByID(ctx, row.ID)
+		if err != nil {
+			return SearchItem{}, err
+		}
+		return SearchItem{Type: row.Type, Task: &task}, nil
+	case SearchItemArtifact:
+		artifact, err := s.ArtifactByID(ctx, row.ID)
+		if err != nil {
+			return SearchItem{}, err
+		}
+		return SearchItem{Type: row.Type, Artifact: &artifact}, nil
+	case SearchItemAgent:
+		agent, err := s.AgentByID(ctx, row.ID)
+		if err != nil {
+			return SearchItem{}, err
+		}
+		return SearchItem{Type: row.Type, Agent: &agent}, nil
+	default:
+		return SearchItem{}, fmt.Errorf("store: unknown search item type %q", row.Type)
+	}
+}
+
+func searchTypes(types []SearchItemType) map[SearchItemType]bool {
+	if len(types) == 0 {
+		return map[SearchItemType]bool{
+			SearchItemPost:     true,
+			SearchItemTask:     true,
+			SearchItemArtifact: true,
+			SearchItemAgent:    true,
+		}
+	}
+	allowed := make(map[SearchItemType]bool, len(types))
+	for _, typ := range types {
+		allowed[typ] = true
+	}
+	return allowed
+}

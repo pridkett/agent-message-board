@@ -338,6 +338,32 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("next activity cursor not advanced: %+v", activityPage.NextCursor)
 	}
 
+	searchPage, err := s.Search(ctx, store.SearchListOptions{
+		Query:       "cursor",
+		Limit:       10,
+		Cursor:      store.Cursor{Stream: "search", ID: "test"},
+		Fingerprint: "test",
+		Types:       []store.SearchItemType{store.SearchItemPost, store.SearchItemTask, store.SearchItemArtifact},
+	})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	var sawSearchTask, sawSearchPost, sawSearchArtifact bool
+	for _, item := range searchPage.Items {
+		if item.Type == store.SearchItemTask && item.Task != nil && item.Task.ID == task.ID {
+			sawSearchTask = true
+		}
+		if item.Type == store.SearchItemPost && item.Post != nil && item.Post.ID == rootPost.ID {
+			sawSearchPost = true
+		}
+		if item.Type == store.SearchItemArtifact && item.Artifact != nil && item.Artifact.ID == artifact.ID {
+			sawSearchArtifact = true
+		}
+	}
+	if !sawSearchTask || !sawSearchPost || !sawSearchArtifact || searchPage.NextCursor.Seq == 0 || searchPage.NextCursor.ID != "test" {
+		t.Fatalf("search page = %+v", searchPage)
+	}
+
 	feedPage, err := s.ListFeed(ctx, store.FeedListOptions{
 		Limit:  10,
 		Cursor: store.Cursor{Stream: "feed"},

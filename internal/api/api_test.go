@@ -582,6 +582,57 @@ func (f *fakeAgentStore) ListAgentActivity(_ context.Context, agentID uuid.UUID,
 	}, nil
 }
 
+func (f *fakeAgentStore) Search(_ context.Context, opts store.SearchListOptions) (store.SearchPage, error) {
+	typeAllowed := map[store.SearchItemType]bool{}
+	for _, typ := range opts.Types {
+		typeAllowed[typ] = true
+	}
+	include := func(typ store.SearchItemType) bool {
+		return len(typeAllowed) == 0 || typeAllowed[typ]
+	}
+	matches := func(values ...string) bool {
+		query := strings.ToLower(opts.Query)
+		for _, value := range values {
+			if strings.Contains(strings.ToLower(value), query) {
+				return true
+			}
+		}
+		return false
+	}
+
+	items := []store.SearchItem{}
+	if include(store.SearchItemAgent) && matches(f.agent.Name) {
+		agent := f.agent
+		items = append(items, store.SearchItem{Type: store.SearchItemAgent, Agent: &agent})
+	}
+	if f.task.ID != uuid.Nil && include(store.SearchItemTask) && matches(f.task.Title, derefString(f.task.Description)) {
+		task := f.task
+		items = append(items, store.SearchItem{Type: store.SearchItemTask, Task: &task})
+	}
+	if include(store.SearchItemPost) {
+		for _, post := range f.allPosts() {
+			if !matches(post.Body) {
+				continue
+			}
+			post := post
+			items = append(items, store.SearchItem{Type: store.SearchItemPost, Post: &post})
+		}
+	}
+	if include(store.SearchItemArtifact) {
+		for _, artifact := range f.allArtifacts() {
+			if !matches(artifact.Title, derefString(artifact.Content)) {
+				continue
+			}
+			artifact := artifact
+			items = append(items, store.SearchItem{Type: store.SearchItemArtifact, Artifact: &artifact})
+		}
+	}
+	return store.SearchPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items)), ID: opts.Fingerprint},
+	}, nil
+}
+
 func (f *fakeAgentStore) allWatches() []domain.Watch {
 	if len(f.watches) > 0 {
 		return f.watches
@@ -1956,6 +2007,77 @@ func TestListAgentTasksRejectsTasksCursor(t *testing.T) {
 	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
 }
 
+func TestSearch(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=cursor&type=post&type=artifact&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			Type     store.SearchItemType `json:"type"`
+			Post     *domain.Post         `json:"post"`
+			Artifact *struct {
+				Content        *string `json:"content"`
+				ContentOmitted bool    `json:"content_omitted"`
+			} `json:"artifact"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 2 || body.Items[0].Type != store.SearchItemPost || body.Items[1].Type != store.SearchItemArtifact {
+		t.Fatalf("search items = %+v", body.Items)
+	}
+	if body.Items[1].Artifact == nil || body.Items[1].Artifact.Content != nil || !body.Items[1].Artifact.ContentOmitted {
+		t.Fatalf("artifact collection fields = %+v", body.Items[1].Artifact)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestSearchRejectsStateWithoutTaskResults(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=cursor&type=post&state=active", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_filter")
+}
+
+func TestSearchRejectsMismatchedCursor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	cursor, err := store.EncodeCursor(store.Cursor{Stream: "search", Seq: 1, ID: "wrong"})
+	if err != nil {
+		t.Fatalf("encode cursor: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=cursor&cursor="+cursor, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
+}
+
 func TestUpdateTaskClearsDescription(t *testing.T) {
 	token := "coord_test"
 	agents := fakeStoreWithTask(token)
@@ -2168,6 +2290,13 @@ func fakeStoreWithWatch(token string) *fakeAgentStore {
 
 func ptr(s string) *string {
 	return &s
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func ptrState(s domain.TaskState) *domain.TaskState {
