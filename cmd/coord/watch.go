@@ -1,0 +1,159 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+
+	"github.com/google/uuid"
+)
+
+type watchTarget struct {
+	Type string
+	ID   string
+}
+
+type watchRecord struct {
+	ID         string `json:"id"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+}
+
+func runWatch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("error: watch requires a subcommand")
+	}
+	rc, err := resolve(g, env, true)
+	if err != nil {
+		return 2, err
+	}
+	switch args[0] {
+	case "add":
+		return runWatchAdd(args[1:], rc, stdout, stderr, client)
+	case "remove":
+		return runWatchRemove(args[1:], rc, stdout, stderr, client)
+	case "list":
+		return runWatchList(args[1:], rc, stdout, stderr, client)
+	default:
+		return 2, fmt.Errorf("error: unknown watch subcommand %q", args[0])
+	}
+}
+
+func runWatchAdd(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	target, err := parseWatchTarget(args)
+	if err != nil {
+		return 2, err
+	}
+	payload, _ := json.Marshal(map[string]any{"target_type": target.Type, "target_id": target.ID})
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/watches", nil, payload, rc.Profile.Token, uuid.NewString())
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runWatchList(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	values, err := parseLimitCursorFlags(args)
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/watches", values, nil, rc.Profile.Token, "")
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runWatchRemove(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	target, err := parseWatchTarget(args)
+	if err != nil {
+		return 2, err
+	}
+	if target.Type == "post" {
+		resolved, code, err := resolvePostWatchTarget(target.ID, rc, stdout, stderr, client)
+		if err != nil || code != 0 {
+			return code, err
+		}
+		target.ID = resolved
+	}
+	watchID, code, err := findWatchID(target, rc, stdout, stderr, client)
+	if err != nil || code != 0 {
+		return code, err
+	}
+	if watchID == nil {
+		return writeLocalJSON(stdout, map[string]any{"deleted": true, "watch_id": nil})
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodDelete, rc.Profile.ServerURL, "/api/v1/watches/"+*watchID, nil, nil, rc.Profile.Token, "")
+	if status == http.StatusNotFound {
+		return writeLocalJSON(stdout, map[string]any{"deleted": true, "watch_id": *watchID})
+	}
+	if status < 200 || status > 299 {
+		return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+	}
+	return writeLocalJSON(stdout, map[string]any{"deleted": true, "watch_id": *watchID})
+}
+
+func resolvePostWatchTarget(postID string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (string, int, error) {
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/posts/"+postID, nil, nil, rc.Profile.Token, "")
+	if status < 200 || status > 299 {
+		return "", handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+	}
+	var post struct {
+		RootPostID string `json:"root_post_id"`
+	}
+	if err := json.Unmarshal(response, &post); err != nil {
+		return "", 1, fmt.Errorf("error: could not parse post response: %w", err)
+	}
+	if post.RootPostID == "" {
+		return "", 1, errors.New("error: post response did not include root_post_id")
+	}
+	return post.RootPostID, 0, nil
+}
+
+func findWatchID(target watchTarget, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (*string, int, error) {
+	values := url.Values{"limit": []string{"200"}}
+	for {
+		status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/watches", values, nil, rc.Profile.Token, "")
+		if status < 200 || status > 299 {
+			return nil, handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+		}
+		var page struct {
+			Items      []watchRecord `json:"items"`
+			NextCursor string        `json:"next_cursor"`
+			HasMore    bool          `json:"has_more"`
+		}
+		if err := json.Unmarshal(response, &page); err != nil {
+			return nil, 1, fmt.Errorf("error: could not parse watch list response: %w", err)
+		}
+		for _, watch := range page.Items {
+			if watch.TargetType == target.Type && watch.TargetID == target.ID {
+				return &watch.ID, 0, nil
+			}
+		}
+		if !page.HasMore || page.NextCursor == "" {
+			return nil, 0, nil
+		}
+		values.Set("cursor", page.NextCursor)
+	}
+}
+
+func parseWatchTarget(args []string) (watchTarget, error) {
+	if len(args) != 2 {
+		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, or --post")
+	}
+	flag, id := args[0], args[1]
+	var typ string
+	switch flag {
+	case "--task":
+		typ = "task"
+	case "--agent":
+		typ = "agent"
+	case "--post":
+		typ = "post"
+	default:
+		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, or --post")
+	}
+	parsed, err := parseUUIDArg(id, "TARGET_ID")
+	if err != nil {
+		return watchTarget{}, err
+	}
+	return watchTarget{Type: typ, ID: parsed}, nil
+}
