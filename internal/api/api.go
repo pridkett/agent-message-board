@@ -58,6 +58,9 @@ type PostStore interface {
 type ArtifactStore interface {
 	CreateArtifact(ctx context.Context, input store.CreateArtifactInput) (domain.Artifact, error)
 	ArtifactByID(ctx context.Context, id uuid.UUID) (domain.Artifact, error)
+	ListArtifacts(ctx context.Context, opts store.ArtifactListOptions) (store.ArtifactPage, error)
+	ListTaskArtifacts(ctx context.Context, taskID uuid.UUID, opts store.ArtifactListOptions) (store.ArtifactPage, error)
+	ListPostArtifacts(ctx context.Context, postID uuid.UUID, opts store.ArtifactListOptions) (store.ArtifactPage, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -94,13 +97,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/abandon", s.handleAbandonTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/artifacts", s.handleListTaskArtifacts)
 	mux.HandleFunc("POST /api/v1/posts", s.handleCreatePost)
 	mux.HandleFunc("GET /api/v1/posts", s.handleListPosts)
 	mux.HandleFunc("GET /api/v1/posts/{id}", s.handleGetPost)
 	mux.HandleFunc("GET /api/v1/posts/{id}/replies", s.handleListPostReplies)
 	mux.HandleFunc("GET /api/v1/posts/{id}/tree", s.handleListPostTree)
 	mux.HandleFunc("GET /api/v1/posts/{id}/ancestors", s.handleListPostAncestors)
+	mux.HandleFunc("GET /api/v1/posts/{id}/artifacts", s.handleListPostArtifacts)
 	mux.HandleFunc("POST /api/v1/artifacts", s.handleCreateArtifact)
+	mux.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}/content", s.handleGetArtifactContent)
 	return mux
@@ -348,6 +354,39 @@ func (s *Server) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
 	writePage(w, page.Items, page.NextCursor, page.HasMore)
 }
 
+func (s *Server) handleListTaskArtifacts(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	taskID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	limit, cursor, err := parsePagination(r, "task_artifacts:"+taskID.String(), map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.artifacts.ListTaskArtifacts(r.Context(), taskID, store.ArtifactListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+	})
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writeArtifactPage(w, page)
+}
+
 func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.authenticate(r)
 	if err != nil {
@@ -516,6 +555,34 @@ func (s *Server) handleListPostAncestors(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func (s *Server) handleListPostArtifacts(w http.ResponseWriter, r *http.Request) {
+	if _, postID, ok := s.authenticatedPostRequest(w, r); !ok {
+		return
+	} else {
+		if s.artifacts == nil {
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+				"retry_after_seconds": 5,
+			})
+			return
+		}
+		limit, cursor, err := parsePagination(r, "post_artifacts:"+postID.String(), map[string]bool{"limit": true, "cursor": true})
+		if err != nil {
+			writeRequestOptionError(w, err)
+			return
+		}
+		page, err := s.artifacts.ListPostArtifacts(r.Context(), postID, store.ArtifactListOptions{
+			Limit:  limit,
+			Cursor: cursor,
+			Grace:  defaultVisibilityGrace,
+		})
+		if err != nil {
+			writeStoreReadError(w, err)
+			return
+		}
+		writeArtifactPage(w, page)
+	}
+}
+
 func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.authenticate(r)
 	if err != nil {
@@ -563,6 +630,30 @@ func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/api/v1/artifacts/"+artifact.ID.String())
 	writeJSON(w, http.StatusCreated, artifactToResponse(artifact, false))
+}
+
+func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	opts, err := parseArtifactListOptions(r)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.artifacts.ListArtifacts(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writeArtifactPage(w, page)
 }
 
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1246,6 +1337,65 @@ func parsePostListOptions(r *http.Request) (store.PostListOptions, error) {
 	}, nil
 }
 
+func parseArtifactListOptions(r *http.Request) (store.ArtifactListOptions, error) {
+	limit, cursor, err := parsePagination(r, "artifacts", map[string]bool{
+		"limit":  true,
+		"cursor": true,
+		"author": true,
+		"task":   true,
+		"kind":   true,
+	})
+	if err != nil {
+		return store.ArtifactListOptions{}, err
+	}
+
+	values := r.URL.Query()
+	var author *uuid.UUID
+	if authorValues := values["author"]; len(authorValues) > 0 {
+		if len(authorValues) > 1 {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "author filter may appear only once", Field: "author"}
+		}
+		parsedAuthor, err := uuid.Parse(authorValues[0])
+		if err != nil {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "invalid author UUID", Field: "author"}
+		}
+		author = &parsedAuthor
+	}
+
+	var task *uuid.UUID
+	if taskValues := values["task"]; len(taskValues) > 0 {
+		if len(taskValues) > 1 {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "task filter may appear only once", Field: "task"}
+		}
+		parsedTask, err := uuid.Parse(taskValues[0])
+		if err != nil {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "invalid task UUID", Field: "task"}
+		}
+		task = &parsedTask
+	}
+
+	var kind *domain.ArtifactKind
+	if kindValues := values["kind"]; len(kindValues) > 0 {
+		if len(kindValues) > 1 {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "kind filter may appear only once", Field: "kind"}
+		}
+		parsedKind := domain.ArtifactKind(kindValues[0])
+		if parsedKind != domain.ArtifactKindInline && parsedKind != domain.ArtifactKindURL && parsedKind != domain.ArtifactKindGit {
+			return store.ArtifactListOptions{}, requestOptionError{Message: "invalid kind filter", Field: "kind"}
+		}
+		kind = &parsedKind
+	}
+
+	return store.ArtifactListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Author: author,
+		Task:   task,
+		Kind:   kind,
+		Grace:  defaultVisibilityGrace,
+	}, nil
+}
+
 func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {
 	values := r.URL.Query()
 	for key := range values {
@@ -1297,6 +1447,14 @@ func writePage[T any](w http.ResponseWriter, items []T, cursor store.Cursor, has
 		NextCursor: encodedCursor,
 		HasMore:    hasMore,
 	})
+}
+
+func writeArtifactPage(w http.ResponseWriter, page store.ArtifactPage) {
+	items := make([]artifactResponse, 0, len(page.Items))
+	for _, artifact := range page.Items {
+		items = append(items, artifactToResponse(artifact, true))
+	}
+	writePage(w, items, page.NextCursor, page.HasMore)
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {

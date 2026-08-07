@@ -251,6 +251,44 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("url artifact content/ref = %+v", urlArtifact)
 	}
 
+	artifactsPage, err := s.ListArtifacts(ctx, store.ArtifactListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "artifacts"},
+		Author: &agentA.ID,
+		Kind:   ptrArtifactKind(domain.ArtifactKindInline),
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list artifacts: %v", err)
+	}
+	if len(artifactsPage.Items) != 1 || artifactsPage.Items[0].ID != artifact.ID {
+		t.Fatalf("artifacts page = %+v", artifactsPage)
+	}
+
+	taskArtifactsPage, err := s.ListTaskArtifacts(ctx, task.ID, store.ArtifactListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "task_artifacts:" + task.ID.String()},
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list task artifacts: %v", err)
+	}
+	if len(taskArtifactsPage.Items) != 1 || taskArtifactsPage.Items[0].ID != artifact.ID {
+		t.Fatalf("task artifacts page = %+v", taskArtifactsPage)
+	}
+
+	postArtifactsPage, err := s.ListPostArtifacts(ctx, replyPost.ID, store.ArtifactListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "post_artifacts:" + replyPost.ID.String()},
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list post artifacts: %v", err)
+	}
+	if len(postArtifactsPage.Items) != 1 || postArtifactsPage.Items[0].ID != artifact.ID {
+		t.Fatalf("post artifacts page = %+v", postArtifactsPage)
+	}
+
 	gotTask, err := s.TaskByID(ctx, task.ID)
 	if err != nil {
 		t.Fatalf("get task: %v", err)
@@ -373,6 +411,10 @@ func TestAgentStoreIntegration(t *testing.T) {
 
 func ptr(s string) *string {
 	return &s
+}
+
+func ptrArtifactKind(k domain.ArtifactKind) *domain.ArtifactKind {
+	return &k
 }
 
 func jsonObjectsEqual(t *testing.T, a, b json.RawMessage) bool {

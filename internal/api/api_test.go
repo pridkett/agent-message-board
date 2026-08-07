@@ -28,6 +28,7 @@ type fakeAgentStore struct {
 	post       domain.Post
 	posts      []domain.Post
 	artifact   domain.Artifact
+	artifacts  []domain.Artifact
 }
 
 func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
@@ -323,14 +324,78 @@ func (f *fakeAgentStore) CreateArtifact(_ context.Context, input store.CreateArt
 		Metadata:      metadata,
 		CreatedAt:     time.Date(2026, 8, 7, 16, 12, 44, 310976000, time.UTC),
 	}
+	f.artifacts = append(f.artifacts, f.artifact)
 	return f.artifact, nil
 }
 
 func (f *fakeAgentStore) ArtifactByID(_ context.Context, id uuid.UUID) (domain.Artifact, error) {
-	if f.artifact.ID != id {
+	artifact, ok := f.findArtifact(id)
+	if !ok {
 		return domain.Artifact{}, store.ErrNotFound
 	}
-	return f.artifact, nil
+	return artifact, nil
+}
+
+func (f *fakeAgentStore) ListArtifacts(_ context.Context, opts store.ArtifactListOptions) (store.ArtifactPage, error) {
+	return f.listArtifacts(opts)
+}
+
+func (f *fakeAgentStore) ListTaskArtifacts(_ context.Context, taskID uuid.UUID, opts store.ArtifactListOptions) (store.ArtifactPage, error) {
+	if f.task.ID != taskID {
+		return store.ArtifactPage{}, store.ErrNotFound
+	}
+	opts.Task = &taskID
+	return f.listArtifacts(opts)
+}
+
+func (f *fakeAgentStore) ListPostArtifacts(_ context.Context, postID uuid.UUID, opts store.ArtifactListOptions) (store.ArtifactPage, error) {
+	if _, ok := f.findPost(postID); !ok {
+		return store.ArtifactPage{}, store.ErrNotFound
+	}
+	opts.OriginPostID = &postID
+	return f.listArtifacts(opts)
+}
+
+func (f *fakeAgentStore) listArtifacts(opts store.ArtifactListOptions) (store.ArtifactPage, error) {
+	items := []domain.Artifact{}
+	for _, artifact := range f.allArtifacts() {
+		if opts.Author != nil && artifact.AuthorAgentID != *opts.Author {
+			continue
+		}
+		if opts.Task != nil && (artifact.TaskID == nil || *artifact.TaskID != *opts.Task) {
+			continue
+		}
+		if opts.Kind != nil && artifact.Kind != *opts.Kind {
+			continue
+		}
+		if opts.OriginPostID != nil && (artifact.OriginPostID == nil || *artifact.OriginPostID != *opts.OriginPostID) {
+			continue
+		}
+		items = append(items, artifact)
+	}
+	return store.ArtifactPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
+func (f *fakeAgentStore) findArtifact(id uuid.UUID) (domain.Artifact, bool) {
+	for _, artifact := range f.allArtifacts() {
+		if artifact.ID == id {
+			return artifact, true
+		}
+	}
+	return domain.Artifact{}, false
+}
+
+func (f *fakeAgentStore) allArtifacts() []domain.Artifact {
+	if len(f.artifacts) > 0 {
+		return f.artifacts
+	}
+	if f.artifact.ID != uuid.Nil {
+		return []domain.Artifact{f.artifact}
+	}
+	return nil
 }
 
 func (f *fakeAgentStore) transitionTask(taskID, actorAgentID uuid.UUID, state domain.TaskState, summary *string) (domain.Task, error) {
@@ -956,6 +1021,107 @@ func TestGetArtifactContent(t *testing.T) {
 	if rec.Body.String() != "#!/bin/sh\npsql -c 'SELECT ...'\n" {
 		t.Fatalf("body = %q", rec.Body.String())
 	}
+}
+
+func TestListArtifactsOmitsInlineContent(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts?kind=inline&author=0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			ID               uuid.UUID `json:"id"`
+			Content          *string   `json:"content"`
+			ContentOmitted   bool      `json:"content_omitted"`
+			ContentSizeBytes *int      `json:"content_size_bytes"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].ID != agents.artifact.ID {
+		t.Fatalf("items = %+v", body.Items)
+	}
+	if body.Items[0].Content != nil || !body.Items[0].ContentOmitted || body.Items[0].ContentSizeBytes == nil {
+		t.Fatalf("collection content fields = %+v", body.Items[0])
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListTaskArtifacts(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071/artifacts?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			ID uuid.UUID `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].ID != agents.artifact.ID {
+		t.Fatalf("items = %+v", body.Items)
+	}
+}
+
+func TestListPostArtifacts(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	postID := agents.posts[1].ID
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+postID.String()+"/artifacts?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			ID uuid.UUID `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].ID != agents.artifact.ID {
+		t.Fatalf("items = %+v", body.Items)
+	}
+}
+
+func TestListArtifactsRejectsInvalidKind(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts?kind=bad", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
 }
 
 func TestCreateArtifactRejectsClientHash(t *testing.T) {

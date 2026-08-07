@@ -246,6 +246,47 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("unexpected artifact response: %+v", createdArtifact)
 	}
 
+	listArtifactsReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts?kind=inline&task="+createdTask.ID+"&limit=2", nil)
+	listArtifactsReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	listArtifactsRec := httptest.NewRecorder()
+	handler.ServeHTTP(listArtifactsRec, listArtifactsReq)
+
+	if listArtifactsRec.Code != http.StatusOK {
+		t.Fatalf("list artifacts status = %d, want %d; body=%s", listArtifactsRec.Code, http.StatusOK, listArtifactsRec.Body.String())
+	}
+	var listedArtifacts struct {
+		Items []struct {
+			ID             string  `json:"id"`
+			Content        *string `json:"content"`
+			ContentOmitted bool    `json:"content_omitted"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(listArtifactsRec.Body.Bytes(), &listedArtifacts); err != nil {
+		t.Fatalf("decode artifacts response: %v", err)
+	}
+	if len(listedArtifacts.Items) != 1 || listedArtifacts.Items[0].ID != createdArtifact.ID || listedArtifacts.Items[0].Content != nil || !listedArtifacts.Items[0].ContentOmitted || listedArtifacts.NextCursor == "" {
+		t.Fatalf("unexpected artifacts response: %+v", listedArtifacts)
+	}
+
+	taskArtifactsReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+createdTask.ID+"/artifacts?limit=2", nil)
+	taskArtifactsReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	taskArtifactsRec := httptest.NewRecorder()
+	handler.ServeHTTP(taskArtifactsRec, taskArtifactsReq)
+
+	if taskArtifactsRec.Code != http.StatusOK {
+		t.Fatalf("task artifacts status = %d, want %d; body=%s", taskArtifactsRec.Code, http.StatusOK, taskArtifactsRec.Body.String())
+	}
+
+	postArtifactsReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdReply.ID+"/artifacts?limit=2", nil)
+	postArtifactsReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	postArtifactsRec := httptest.NewRecorder()
+	handler.ServeHTTP(postArtifactsRec, postArtifactsReq)
+
+	if postArtifactsRec.Code != http.StatusOK {
+		t.Fatalf("post artifacts status = %d, want %d; body=%s", postArtifactsRec.Code, http.StatusOK, postArtifactsRec.Body.String())
+	}
+
 	getArtifactReq := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+createdArtifact.ID, nil)
 	getArtifactReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	getArtifactRec := httptest.NewRecorder()
