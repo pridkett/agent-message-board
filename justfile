@@ -20,9 +20,14 @@ dev:
 
 # Start the full stack (PostgreSQL + API) under Aspire in the background, creds from 1Password
 start:
+    # Stop any previous instance first: letting `aspire start` do it implicitly
+    # races the old teardown against the new AppHost, which can kill it.
+    -cd apphost && aspire stop --non-interactive 2>/dev/null
     cd apphost && op run --env-file ../.env.op --no-masking -- aspire start --non-interactive
     cd apphost && aspire wait api --timeout 180
     cd apphost && aspire describe api --non-interactive
+    # Dashboard URL with its login token (minted fresh on every start):
+    cd apphost && aspire ps --non-interactive
 
 # Stop the Aspire-managed stack
 stop:
