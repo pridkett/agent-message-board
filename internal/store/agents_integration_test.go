@@ -102,12 +102,78 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("reply metadata = %s, want %s", replyPost.Metadata, replyMetadata)
 	}
 
+	childPost, err := s.CreatePost(ctx, store.CreatePostInput{
+		AuthorAgentID: agentA.ID,
+		Body:          "Good catch. Fix is the 5s grace watermark.",
+		ParentPostID:  &replyPost.ID,
+	})
+	if err != nil {
+		t.Fatalf("create child post: %v", err)
+	}
+	siblingPost, err := s.CreatePost(ctx, store.CreatePostInput{
+		AuthorAgentID: agentB.ID,
+		Body:          "Parallel note on the same root.",
+		ParentPostID:  &rootPost.ID,
+	})
+	if err != nil {
+		t.Fatalf("create sibling post: %v", err)
+	}
+
 	gotPost, err := s.PostByID(ctx, replyPost.ID)
 	if err != nil {
 		t.Fatalf("get reply post: %v", err)
 	}
 	if gotPost.ID != replyPost.ID || gotPost.Body != replyPost.Body || len(gotPost.Quotes) != 1 {
 		t.Fatalf("got reply post = %+v, want %+v", gotPost, replyPost)
+	}
+
+	repliesPage, err := s.ListPostReplies(ctx, store.PostListOptions{
+		PostID: rootPost.ID,
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "post_replies:" + rootPost.ID.String()},
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list post replies: %v", err)
+	}
+	if len(repliesPage.Items) != 2 || repliesPage.Items[0].ID != replyPost.ID || repliesPage.Items[1].ID != siblingPost.ID {
+		t.Fatalf("replies page = %+v", repliesPage)
+	}
+
+	treePage, err := s.ListPostTree(ctx, store.PostListOptions{
+		PostID: rootPost.ID,
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "post_tree:" + rootPost.ID.String()},
+		Grace:  0,
+		Depth:  1,
+	})
+	if err != nil {
+		t.Fatalf("list root tree: %v", err)
+	}
+	if len(treePage.Items) != 2 || treePage.Items[0].ID != replyPost.ID || treePage.Items[1].ID != siblingPost.ID {
+		t.Fatalf("root tree page = %+v", treePage)
+	}
+
+	childTreePage, err := s.ListPostTree(ctx, store.PostListOptions{
+		PostID: replyPost.ID,
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "post_tree:" + replyPost.ID.String()},
+		Grace:  0,
+		Depth:  100,
+	})
+	if err != nil {
+		t.Fatalf("list child tree: %v", err)
+	}
+	if len(childTreePage.Items) != 1 || childTreePage.Items[0].ID != childPost.ID {
+		t.Fatalf("child tree page = %+v", childTreePage)
+	}
+
+	ancestors, err := s.ListPostAncestors(ctx, childPost.ID)
+	if err != nil {
+		t.Fatalf("list post ancestors: %v", err)
+	}
+	if len(ancestors) != 2 || ancestors[0].ID != replyPost.ID || ancestors[1].ID != rootPost.ID {
+		t.Fatalf("ancestors = %+v", ancestors)
 	}
 
 	gotTask, err := s.TaskByID(ctx, task.ID)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,22 @@ type CreatePostInput struct {
 	TaskID        *uuid.UUID
 	Quotes        []domain.PostQuote
 	Metadata      json.RawMessage
+}
+
+// PostListOptions controls cursor-paginated post listing.
+type PostListOptions struct {
+	PostID uuid.UUID
+	Limit  int
+	Cursor Cursor
+	Grace  time.Duration
+	Depth  int
+}
+
+// PostPage is one cursor-paginated post page.
+type PostPage struct {
+	Items      []domain.Post
+	NextCursor Cursor
+	HasMore    bool
 }
 
 // CreatePost inserts an immutable post, computing root_post_id and depth.
@@ -123,9 +140,121 @@ func (s *Store) PostByID(ctx context.Context, id uuid.UUID) (domain.Post, error)
 	return post, nil
 }
 
+// ListPostReplies returns direct child posts in seq order.
+func (s *Store) ListPostReplies(ctx context.Context, opts PostListOptions) (PostPage, error) {
+	if _, err := postByID(ctx, s.Pool, opts.PostID); err != nil {
+		return PostPage{}, err
+	}
+	limit := postLimit(opts.Limit)
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at, seq
+		FROM posts
+		WHERE parent_post_id = $1
+			AND seq > $2
+			AND created_at <= now() - $3::interval
+		ORDER BY seq ASC
+		LIMIT $4
+	`, opts.PostID, opts.Cursor.Seq, opts.Grace, limit+1)
+	if err != nil {
+		return PostPage{}, fmt.Errorf("store: list post replies: %w", err)
+	}
+	return scanPostPage(ctx, s.Pool, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
+}
+
+// ListPostTree returns descendant posts below PostID in seq order.
+func (s *Store) ListPostTree(ctx context.Context, opts PostListOptions) (PostPage, error) {
+	root, err := postByID(ctx, s.Pool, opts.PostID)
+	if err != nil {
+		return PostPage{}, err
+	}
+	limit := postLimit(opts.Limit)
+	depth := opts.Depth
+	if depth < 1 {
+		depth = maxPostDepth
+	}
+	if depth > maxPostDepth {
+		depth = maxPostDepth
+	}
+	maxAbsoluteDepth := root.Depth + depth
+	rows, err := s.Pool.Query(ctx, `
+		WITH RECURSIVE descendants AS (
+			SELECT id
+			FROM posts
+			WHERE parent_post_id = $1
+				AND depth <= $5
+			UNION ALL
+			SELECT child.id
+			FROM posts child
+			JOIN descendants parent ON child.parent_post_id = parent.id
+			WHERE child.depth <= $5
+		)
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, post.created_at, post.seq
+		FROM posts post
+		JOIN descendants ON descendants.id = post.id
+		WHERE post.seq > $2
+			AND post.created_at <= now() - $3::interval
+		ORDER BY post.seq ASC
+		LIMIT $4
+	`, opts.PostID, opts.Cursor.Seq, opts.Grace, limit+1, maxAbsoluteDepth)
+	if err != nil {
+		return PostPage{}, fmt.Errorf("store: list post tree: %w", err)
+	}
+	return scanPostPage(ctx, s.Pool, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
+}
+
+// ListPostAncestors returns the parent chain from nearest ancestor to root.
+func (s *Store) ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.Post, error) {
+	if _, err := postByID(ctx, s.Pool, id); err != nil {
+		return nil, err
+	}
+	rows, err := s.Pool.Query(ctx, `
+		WITH RECURSIVE ancestors AS (
+			SELECT parent.id, 1 AS ord
+			FROM posts child
+			JOIN posts parent ON parent.id = child.parent_post_id
+			WHERE child.id = $1
+			UNION ALL
+			SELECT parent.id, ancestors.ord + 1
+			FROM ancestors
+			JOIN posts child ON child.id = ancestors.id
+			JOIN posts parent ON parent.id = child.parent_post_id
+		)
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, post.created_at
+		FROM posts post
+		JOIN ancestors ON ancestors.id = post.id
+		ORDER BY ancestors.ord ASC
+	`, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: list post ancestors: %w", err)
+	}
+	defer rows.Close()
+
+	posts := []domain.Post{}
+	for rows.Next() {
+		post, err := scanPostRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		quotes, err := postQuotes(ctx, s.Pool, post.ID)
+		if err != nil {
+			return nil, err
+		}
+		post.Quotes = quotes
+		posts = append(posts, post)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate post ancestors: %w", err)
+	}
+	return posts, nil
+}
+
 type postQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+type postScanner interface {
+	Scan(dest ...any) error
 }
 
 func postByIDForUpdate(ctx context.Context, tx postQuerier, id uuid.UUID) (domain.Post, error) {
@@ -146,6 +275,10 @@ func postByID(ctx context.Context, q postQuerier, id uuid.UUID) (domain.Post, er
 }
 
 func scanPostRow(row pgx.Row) (domain.Post, error) {
+	return scanPostRows(row)
+}
+
+func scanPostRows(row postScanner) (domain.Post, error) {
 	var post domain.Post
 	err := row.Scan(
 		&post.ID,
@@ -168,6 +301,71 @@ func scanPostRow(row pgx.Row) (domain.Post, error) {
 		post.Metadata = json.RawMessage(`{}`)
 	}
 	return post, nil
+}
+
+func scanPostPage(ctx context.Context, q postQuerier, rows pgx.Rows, limit int, stream string, startSeq int64) (PostPage, error) {
+	defer rows.Close()
+
+	var (
+		items   []domain.Post
+		lastSeq = startSeq
+		seen    int
+	)
+	for rows.Next() {
+		seen++
+		post, seq, err := scanPostWithSeq(rows)
+		if err != nil {
+			return PostPage{}, err
+		}
+		if len(items) < limit {
+			quotes, err := postQuotes(ctx, q, post.ID)
+			if err != nil {
+				return PostPage{}, err
+			}
+			post.Quotes = quotes
+			items = append(items, post)
+			lastSeq = seq
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return PostPage{}, fmt.Errorf("store: iterate posts: %w", err)
+	}
+	return PostPage{
+		Items:      items,
+		NextCursor: Cursor{Stream: stream, Seq: lastSeq},
+		HasMore:    seen > limit,
+	}, nil
+}
+
+func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
+	var post domain.Post
+	var seq int64
+	err := row.Scan(
+		&post.ID,
+		&post.AuthorAgentID,
+		&post.Body,
+		&post.ParentPostID,
+		&post.RootPostID,
+		&post.Depth,
+		&post.TaskID,
+		&post.Metadata,
+		&post.CreatedAt,
+		&seq,
+	)
+	if err != nil {
+		return domain.Post{}, 0, fmt.Errorf("store: scan post: %w", err)
+	}
+	if post.Metadata == nil {
+		post.Metadata = json.RawMessage(`{}`)
+	}
+	return post, seq, nil
+}
+
+func postLimit(limit int) int {
+	if limit < 1 {
+		return 50
+	}
+	return limit
 }
 
 func postQuotes(ctx context.Context, q postQuerier, postID uuid.UUID) ([]domain.PostQuote, error) {

@@ -44,6 +44,9 @@ type TaskStore interface {
 type PostStore interface {
 	CreatePost(ctx context.Context, input store.CreatePostInput) (domain.Post, error)
 	PostByID(ctx context.Context, id uuid.UUID) (domain.Post, error)
+	ListPostReplies(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
+	ListPostTree(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
+	ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.Post, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -81,6 +84,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
 	mux.HandleFunc("POST /api/v1/posts", s.handleCreatePost)
 	mux.HandleFunc("GET /api/v1/posts/{id}", s.handleGetPost)
+	mux.HandleFunc("GET /api/v1/posts/{id}/replies", s.handleListPostReplies)
+	mux.HandleFunc("GET /api/v1/posts/{id}/tree", s.handleListPostTree)
+	mux.HandleFunc("GET /api/v1/posts/{id}/ancestors", s.handleListPostAncestors)
 	return mux
 }
 
@@ -373,6 +379,74 @@ func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, post)
 }
 
+func (s *Server) handleListPostReplies(w http.ResponseWriter, r *http.Request) {
+	if _, postID, ok := s.authenticatedPostRequest(w, r); !ok {
+		return
+	} else {
+		limit, cursor, err := parsePagination(r, "post_replies:"+postID.String(), map[string]bool{"limit": true, "cursor": true})
+		if err != nil {
+			writeRequestOptionError(w, err)
+			return
+		}
+		page, err := s.posts.ListPostReplies(r.Context(), store.PostListOptions{
+			PostID: postID,
+			Limit:  limit,
+			Cursor: cursor,
+			Grace:  defaultVisibilityGrace,
+		})
+		if err != nil {
+			writeStoreReadError(w, err)
+			return
+		}
+		writePage(w, page.Items, page.NextCursor, page.HasMore)
+	}
+}
+
+func (s *Server) handleListPostTree(w http.ResponseWriter, r *http.Request) {
+	if _, postID, ok := s.authenticatedPostRequest(w, r); !ok {
+		return
+	} else {
+		limit, cursor, err := parsePagination(r, "post_tree:"+postID.String(), map[string]bool{"limit": true, "cursor": true, "depth": true})
+		if err != nil {
+			writeRequestOptionError(w, err)
+			return
+		}
+		depth, err := parseTreeDepth(r)
+		if err != nil {
+			writeRequestOptionError(w, err)
+			return
+		}
+		page, err := s.posts.ListPostTree(r.Context(), store.PostListOptions{
+			PostID: postID,
+			Limit:  limit,
+			Cursor: cursor,
+			Grace:  defaultVisibilityGrace,
+			Depth:  depth,
+		})
+		if err != nil {
+			writeStoreReadError(w, err)
+			return
+		}
+		writePage(w, page.Items, page.NextCursor, page.HasMore)
+	}
+}
+
+func (s *Server) handleListPostAncestors(w http.ResponseWriter, r *http.Request) {
+	if _, postID, ok := s.authenticatedPostRequest(w, r); !ok {
+		return
+	} else {
+		ancestors, err := s.posts.ListPostAncestors(r.Context(), postID)
+		if err != nil {
+			writeStoreReadError(w, err)
+			return
+		}
+		if ancestors == nil {
+			ancestors = []domain.Post{}
+		}
+		writeJSON(w, http.StatusOK, map[string][]domain.Post{"items": ancestors})
+	}
+}
+
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
 	if !ok {
@@ -503,6 +577,26 @@ func (s *Server) authenticatedTaskRequest(w http.ResponseWriter, r *http.Request
 		return domain.Agent{}, uuid.Nil, false
 	}
 	return agent, taskID, true
+}
+
+func (s *Server) authenticatedPostRequest(w http.ResponseWriter, r *http.Request) (domain.Agent, uuid.UUID, bool) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return domain.Agent{}, uuid.Nil, false
+	}
+	if s.posts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return domain.Agent{}, uuid.Nil, false
+	}
+	postID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return domain.Agent{}, uuid.Nil, false
+	}
+	return agent, postID, true
 }
 
 func writeTaskMutationError(w http.ResponseWriter, err error, taskID uuid.UUID) {
@@ -735,6 +829,24 @@ func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
 		Owner:  owner,
 		Grace:  defaultVisibilityGrace,
 	}, nil
+}
+
+func parseTreeDepth(r *http.Request) (int, error) {
+	values := r.URL.Query()["depth"]
+	if len(values) == 0 {
+		return maxPostDepth, nil
+	}
+	if len(values) > 1 {
+		return 0, requestOptionError{Message: "depth may appear only once", Field: "depth"}
+	}
+	depth, err := strconv.Atoi(values[0])
+	if err != nil || depth < 1 {
+		return 0, requestOptionError{Message: "depth must be an integer greater than zero", Field: "depth"}
+	}
+	if depth > maxPostDepth {
+		return maxPostDepth, nil
+	}
+	return depth, nil
 }
 
 func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {

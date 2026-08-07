@@ -24,6 +24,7 @@ type fakeAgentStore struct {
 	token      string
 	task       domain.Task
 	post       domain.Post
+	posts      []domain.Post
 }
 
 func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
@@ -146,17 +147,18 @@ func (f *fakeAgentStore) CreatePost(_ context.Context, input store.CreatePostInp
 	rootPostID := uuid.MustParse("0198f300-7d5e-7f60-b172-3d4e5f607182")
 	depth := 0
 	if input.ParentPostID != nil {
-		if f.post.ID != *input.ParentPostID {
+		parent, ok := f.findPost(*input.ParentPostID)
+		if !ok {
 			return domain.Post{}, store.ErrNotFound
 		}
-		rootPostID = f.post.RootPostID
-		depth = f.post.Depth + 1
+		rootPostID = parent.RootPostID
+		depth = parent.Depth + 1
 		if depth > 100 {
 			return domain.Post{}, store.ErrDepthExceeded
 		}
 	}
 	for _, quote := range input.Quotes {
-		if f.post.ID != quote.PostID {
+		if _, ok := f.findPost(quote.PostID); !ok {
 			return domain.Post{}, store.ErrNotFound
 		}
 	}
@@ -183,14 +185,89 @@ func (f *fakeAgentStore) CreatePost(_ context.Context, input store.CreatePostInp
 		post.Quotes = []domain.PostQuote{}
 	}
 	f.post = post
+	f.posts = append(f.posts, post)
 	return post, nil
 }
 
 func (f *fakeAgentStore) PostByID(_ context.Context, id uuid.UUID) (domain.Post, error) {
-	if f.post.ID != id {
+	post, ok := f.findPost(id)
+	if !ok {
 		return domain.Post{}, store.ErrNotFound
 	}
-	return f.post, nil
+	return post, nil
+}
+
+func (f *fakeAgentStore) ListPostReplies(_ context.Context, opts store.PostListOptions) (store.PostPage, error) {
+	if _, ok := f.findPost(opts.PostID); !ok {
+		return store.PostPage{}, store.ErrNotFound
+	}
+	items := []domain.Post{}
+	for _, post := range f.allPosts() {
+		if post.ParentPostID != nil && *post.ParentPostID == opts.PostID {
+			items = append(items, post)
+		}
+	}
+	return store.PostPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
+func (f *fakeAgentStore) ListPostTree(_ context.Context, opts store.PostListOptions) (store.PostPage, error) {
+	root, ok := f.findPost(opts.PostID)
+	if !ok {
+		return store.PostPage{}, store.ErrNotFound
+	}
+	depth := opts.Depth
+	if depth < 1 {
+		depth = 100
+	}
+	items := []domain.Post{}
+	for _, post := range f.allPosts() {
+		if post.RootPostID == root.RootPostID && post.ID != root.ID && post.Depth > root.Depth && post.Depth <= root.Depth+depth {
+			items = append(items, post)
+		}
+	}
+	return store.PostPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
+func (f *fakeAgentStore) ListPostAncestors(_ context.Context, id uuid.UUID) ([]domain.Post, error) {
+	post, ok := f.findPost(id)
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	ancestors := []domain.Post{}
+	for post.ParentPostID != nil {
+		parent, ok := f.findPost(*post.ParentPostID)
+		if !ok {
+			return nil, store.ErrNotFound
+		}
+		ancestors = append(ancestors, parent)
+		post = parent
+	}
+	return ancestors, nil
+}
+
+func (f *fakeAgentStore) findPost(id uuid.UUID) (domain.Post, bool) {
+	for _, post := range f.allPosts() {
+		if post.ID == id {
+			return post, true
+		}
+	}
+	return domain.Post{}, false
+}
+
+func (f *fakeAgentStore) allPosts() []domain.Post {
+	if len(f.posts) > 0 {
+		return f.posts
+	}
+	if f.post.ID != uuid.Nil {
+		return []domain.Post{f.post}
+	}
+	return nil
 }
 
 func (f *fakeAgentStore) transitionTask(taskID, actorAgentID uuid.UUID, state domain.TaskState, summary *string) (domain.Task, error) {
@@ -583,18 +660,8 @@ func TestCreatePostRejectsInvalidMetadata(t *testing.T) {
 
 func TestGetPost(t *testing.T) {
 	token := "coord_test"
-	agents := fakeStoreWithTask(token)
-	postID := uuid.MustParse("0198f300-7d5e-7f60-b172-3d4e5f607182")
-	agents.post = domain.Post{
-		ID:            postID,
-		AuthorAgentID: agents.agent.ID,
-		Body:          "Feed reader bug: cursor skipped a record.",
-		RootPostID:    postID,
-		Depth:         0,
-		Quotes:        []domain.PostQuote{},
-		Metadata:      json.RawMessage(`{}`),
-		CreatedAt:     time.Date(2026, 8, 7, 15, 30, 0, 114772000, time.UTC),
-	}
+	agents := fakeStoreWithPostTree(token)
+	postID := agents.posts[0].ID
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
@@ -608,8 +675,102 @@ func TestGetPost(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.ID != postID || body.Body != agents.post.Body {
+	if body.ID != postID || body.Body != agents.posts[0].Body {
 		t.Fatalf("post = %+v", body)
+	}
+}
+
+func TestListPostReplies(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182/replies?limit=2", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.Post `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+		HasMore    bool          `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].ID != agents.posts[1].ID {
+		t.Fatalf("items = %+v", body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListPostTree(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182/tree?depth=2&limit=2", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.Post `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+		HasMore    bool          `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 2 || body.Items[0].Depth != 1 || body.Items[1].Depth != 2 {
+		t.Fatalf("items = %+v", body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListPostTreeRejectsInvalidDepth(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182/tree?depth=0", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestListPostAncestors(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts/0198f302-9f70-7182-93a4-5f6071829305/ancestors", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []domain.Post `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 2 || body.Items[0].ID != agents.posts[1].ID || body.Items[1].ID != agents.posts[0].ID {
+		t.Fatalf("ancestors = %+v", body.Items)
 	}
 }
 
@@ -740,6 +901,54 @@ func fakeStoreWithTask(token string) *fakeAgentStore {
 			UpdatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
 		},
 	}
+}
+
+func fakeStoreWithPostTree(token string) *fakeAgentStore {
+	agents := fakeStoreWithTask(token)
+	rootID := uuid.MustParse("0198f300-7d5e-7f60-b172-3d4e5f607182")
+	replyID := uuid.MustParse("0198f301-8e6f-7071-8283-4e5f60718293")
+	childID := uuid.MustParse("0198f302-9f70-7182-93a4-5f6071829305")
+	agents.posts = []domain.Post{
+		{
+			ID:            rootID,
+			AuthorAgentID: agents.agent.ID,
+			Body:          "Feed reader bug: cursor skipped a record.",
+			RootPostID:    rootID,
+			Depth:         0,
+			TaskID:        &agents.task.ID,
+			Quotes:        []domain.PostQuote{},
+			Metadata:      json.RawMessage(`{}`),
+			CreatedAt:     time.Date(2026, 8, 7, 15, 30, 0, 114772000, time.UTC),
+		},
+		{
+			ID:            replyID,
+			AuthorAgentID: agents.agent.ID,
+			Body:          "Confirmed.",
+			ParentPostID:  &rootID,
+			RootPostID:    rootID,
+			Depth:         1,
+			TaskID:        &agents.task.ID,
+			Quotes: []domain.PostQuote{{
+				PostID:  rootID,
+				Excerpt: ptr("cursor skipped"),
+			}},
+			Metadata:  json.RawMessage(`{}`),
+			CreatedAt: time.Date(2026, 8, 7, 15, 41, 7, 902114000, time.UTC),
+		},
+		{
+			ID:            childID,
+			AuthorAgentID: agents.agent.ID,
+			Body:          "Good catch.",
+			ParentPostID:  &replyID,
+			RootPostID:    rootID,
+			Depth:         2,
+			TaskID:        &agents.task.ID,
+			Quotes:        []domain.PostQuote{},
+			Metadata:      json.RawMessage(`{}`),
+			CreatedAt:     time.Date(2026, 8, 7, 15, 55, 31, 8442000, time.UTC),
+		},
+	}
+	return agents
 }
 
 func ptr(s string) *string {

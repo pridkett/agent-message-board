@@ -130,6 +130,77 @@ func TestAgentAPIIntegration(t *testing.T) {
 	if getPostRec.Code != http.StatusOK {
 		t.Fatalf("get post status = %d, want %d; body=%s", getPostRec.Code, http.StatusOK, getPostRec.Body.String())
 	}
+
+	createReplyReq := httptest.NewRequest(http.MethodPost, "/api/v1/posts", strings.NewReader(`{"body":"Confirmed.","parent_post_id":"`+createdPost.ID+`","quotes":[{"post_id":"`+createdPost.ID+`","excerpt":"cursor skipped"}]}`))
+	createReplyReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	createReplyRec := httptest.NewRecorder()
+	handler.ServeHTTP(createReplyRec, createReplyReq)
+
+	if createReplyRec.Code != http.StatusCreated {
+		t.Fatalf("create reply status = %d, want %d; body=%s", createReplyRec.Code, http.StatusCreated, createReplyRec.Body.String())
+	}
+	var createdReply struct {
+		ID           string `json:"id"`
+		ParentPostID string `json:"parent_post_id"`
+		RootPostID   string `json:"root_post_id"`
+		Depth        int    `json:"depth"`
+	}
+	if err := json.Unmarshal(createReplyRec.Body.Bytes(), &createdReply); err != nil {
+		t.Fatalf("decode reply response: %v", err)
+	}
+	if createdReply.ParentPostID != createdPost.ID || createdReply.RootPostID != createdPost.ID || createdReply.Depth != 1 {
+		t.Fatalf("unexpected reply response: %+v", createdReply)
+	}
+
+	repliesReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdPost.ID+"/replies?limit=2", nil)
+	repliesReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	repliesRec := httptest.NewRecorder()
+	handler.ServeHTTP(repliesRec, repliesReq)
+
+	if repliesRec.Code != http.StatusOK {
+		t.Fatalf("replies status = %d, want %d; body=%s", repliesRec.Code, http.StatusOK, repliesRec.Body.String())
+	}
+	var replies struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(repliesRec.Body.Bytes(), &replies); err != nil {
+		t.Fatalf("decode replies response: %v", err)
+	}
+	if len(replies.Items) != 1 || replies.Items[0].ID != createdReply.ID || replies.NextCursor == "" {
+		t.Fatalf("unexpected replies response: %+v", replies)
+	}
+
+	treeReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdPost.ID+"/tree?depth=1&limit=2", nil)
+	treeReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	treeRec := httptest.NewRecorder()
+	handler.ServeHTTP(treeRec, treeReq)
+
+	if treeRec.Code != http.StatusOK {
+		t.Fatalf("tree status = %d, want %d; body=%s", treeRec.Code, http.StatusOK, treeRec.Body.String())
+	}
+
+	ancestorsReq := httptest.NewRequest(http.MethodGet, "/api/v1/posts/"+createdReply.ID+"/ancestors", nil)
+	ancestorsReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	ancestorsRec := httptest.NewRecorder()
+	handler.ServeHTTP(ancestorsRec, ancestorsReq)
+
+	if ancestorsRec.Code != http.StatusOK {
+		t.Fatalf("ancestors status = %d, want %d; body=%s", ancestorsRec.Code, http.StatusOK, ancestorsRec.Body.String())
+	}
+	var ancestors struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(ancestorsRec.Body.Bytes(), &ancestors); err != nil {
+		t.Fatalf("decode ancestors response: %v", err)
+	}
+	if len(ancestors.Items) != 1 || ancestors.Items[0].ID != createdPost.ID {
+		t.Fatalf("unexpected ancestors response: %+v", ancestors)
+	}
 }
 
 func testStore(t *testing.T) *store.Store {
