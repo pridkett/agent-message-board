@@ -22,6 +22,7 @@ type fakeAgentStore struct {
 	tokenHash  string
 	agent      domain.Agent
 	token      string
+	task       domain.Task
 }
 
 func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
@@ -45,6 +46,26 @@ func (f *fakeAgentStore) AgentByToken(_ context.Context, token string) (domain.A
 	return f.agent, nil
 }
 
+func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error) {
+	f.task = domain.Task{
+		ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
+		OwnerAgentID: ownerAgentID,
+		Title:        title,
+		Description:  description,
+		State:        domain.TaskStateActive,
+		CreatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+		UpdatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+	}
+	return f.task, nil
+}
+
+func (f *fakeAgentStore) TaskByID(_ context.Context, id uuid.UUID) (domain.Task, error) {
+	if f.task.ID != id {
+		return domain.Task{}, store.ErrNotFound
+	}
+	return f.task, nil
+}
+
 type fakeReady struct {
 	err error
 }
@@ -58,7 +79,7 @@ func TestRegisterAgent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"refactor-bot"}`))
 	rec := httptest.NewRecorder()
 
-	New(agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
@@ -93,7 +114,7 @@ func TestRegisterAgentRejectsUnknownField(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"bot","extra":true}`))
 	rec := httptest.NewRecorder()
 
-	New(&fakeAgentStore{}, nil).Handler().ServeHTTP(rec, req)
+	New(&fakeAgentStore{}, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
@@ -116,7 +137,7 @@ func TestWhoami(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 
-	New(agents, nil).Handler().ServeHTTP(rec, req)
+	New(agents, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -137,7 +158,7 @@ func TestWhoamiRejectsMissingToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/me", nil)
 	rec := httptest.NewRecorder()
 
-	New(&fakeAgentStore{}, nil).Handler().ServeHTTP(rec, req)
+	New(&fakeAgentStore{}, nil, nil).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
@@ -145,11 +166,122 @@ func TestWhoamiRejectsMissingToken(t *testing.T) {
 	assertErrorCode(t, rec.Body.Bytes(), "unauthorized")
 }
 
+func TestCreateTask(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"Migrate feed pagination","description":"Use opaque seq cursors."}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+	if got := rec.Header().Get("Location"); got != "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071" {
+		t.Fatalf("Location = %q", got)
+	}
+
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["owner_agent_id"] != agents.agent.ID.String() {
+		t.Fatalf("owner_agent_id = %#v, want %s", body["owner_agent_id"], agents.agent.ID)
+	}
+	if body["state"] != string(domain.TaskStateActive) {
+		t.Fatalf("state = %#v, want active", body["state"])
+	}
+	if body["completion_summary"] != nil || body["closed_at"] != nil {
+		t.Fatalf("new task has close fields set: %#v", body)
+	}
+}
+
+func TestCreateTaskRequiresAuth(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"Migrate feed pagination"}`))
+	rec := httptest.NewRecorder()
+
+	New(&fakeAgentStore{}, &fakeAgentStore{}, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "unauthorized")
+}
+
+func TestCreateTaskRejectsOversizeTitle(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"`+strings.Repeat("x", 257)+`"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestGetTask(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+		task: domain.Task{
+			ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
+			OwnerAgentID: uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Title:        "Migrate feed pagination",
+			State:        domain.TaskStateActive,
+			CreatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+			UpdatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["title"] != "Migrate feed pagination" {
+		t.Fatalf("title = %#v", body["title"])
+	}
+}
+
 func TestReadyzUnavailable(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	rec := httptest.NewRecorder()
 
-	New(nil, fakeReady{err: errors.New("down")}).Handler().ServeHTTP(rec, req)
+	New(nil, nil, fakeReady{err: errors.New("down")}).Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)

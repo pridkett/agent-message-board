@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s).Handler()
+	handler := api.New(s, s, s).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()
@@ -67,6 +67,37 @@ func TestAgentAPIIntegration(t *testing.T) {
 	}
 	if tokenHash == registered.Token {
 		t.Fatal("database stored plaintext token")
+	}
+
+	createTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"Migrate feed pagination","description":"Use opaque seq cursors."}`))
+	createTaskReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	createTaskRec := httptest.NewRecorder()
+	handler.ServeHTTP(createTaskRec, createTaskReq)
+
+	if createTaskRec.Code != http.StatusCreated {
+		t.Fatalf("create task status = %d, want %d; body=%s", createTaskRec.Code, http.StatusCreated, createTaskRec.Body.String())
+	}
+	var createdTask struct {
+		ID           string  `json:"id"`
+		OwnerAgentID string  `json:"owner_agent_id"`
+		Title        string  `json:"title"`
+		State        string  `json:"state"`
+		Description  *string `json:"description"`
+	}
+	if err := json.Unmarshal(createTaskRec.Body.Bytes(), &createdTask); err != nil {
+		t.Fatalf("decode task response: %v", err)
+	}
+	if createdTask.OwnerAgentID != registered.ID || createdTask.State != "active" {
+		t.Fatalf("unexpected task response: %+v", createdTask)
+	}
+
+	getTaskReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+createdTask.ID, nil)
+	getTaskReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	getTaskRec := httptest.NewRecorder()
+	handler.ServeHTTP(getTaskRec, getTaskReq)
+
+	if getTaskRec.Code != http.StatusOK {
+		t.Fatalf("get task status = %d, want %d; body=%s", getTaskRec.Code, http.StatusOK, getTaskRec.Body.String())
 	}
 }
 

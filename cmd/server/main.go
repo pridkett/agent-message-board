@@ -47,7 +47,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),
-		Handler:           requestLogger(logger, api.New(db, db).Handler()),
+		Handler:           requestLogger(logger, api.New(db, db, db).Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
