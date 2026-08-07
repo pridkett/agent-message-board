@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +20,7 @@ import (
 )
 
 const maxRequestBodyBytes = 1 << 20
+const defaultVisibilityGrace = 5 * time.Second
 
 // AgentStore is the persistence surface required by the agent identity API.
 type AgentStore interface {
@@ -33,6 +36,8 @@ type TaskStore interface {
 	CompleteTask(ctx context.Context, taskID, actorAgentID uuid.UUID, summary string) (domain.Task, error)
 	AbandonTask(ctx context.Context, taskID, actorAgentID uuid.UUID, summary *string) (domain.Task, error)
 	ReopenTask(ctx context.Context, taskID, actorAgentID uuid.UUID) (domain.Task, error)
+	ListTasks(ctx context.Context, opts store.TaskListOptions) (store.TaskPage, error)
+	ListTaskEvents(ctx context.Context, opts store.TaskEventListOptions) (store.TaskEventPage, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -60,11 +65,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/agents", s.handleRegisterAgent)
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleWhoami)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
+	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
 	mux.HandleFunc("PATCH /api/v1/tasks/{id}", s.handleUpdateTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/complete", s.handleCompleteTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/abandon", s.handleAbandonTask)
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
+	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
 	return mux
 }
 
@@ -142,6 +149,12 @@ type createTaskRequest struct {
 	Description *string `json:"description"`
 }
 
+type pageEnvelope[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor"`
+	HasMore    bool   `json:"has_more"`
+}
+
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.authenticate(r)
 	if err != nil {
@@ -178,6 +191,31 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, task)
 }
 
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.tasks == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+
+	opts, err := parseTaskListOptions(r)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.tasks.ListTasks(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.authenticate(r); err != nil {
 		writeAuthError(w, err)
@@ -205,6 +243,41 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, task)
+}
+
+func (s *Server) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.tasks == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+
+	taskID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	limit, cursor, err := parsePagination(r, "task_events", map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.tasks.ListTaskEvents(r.Context(), store.TaskEventListOptions{
+		TaskID: taskID,
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+	})
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
 }
 
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
@@ -358,6 +431,18 @@ func writeTaskMutationError(w http.ResponseWriter, err error, taskID uuid.UUID) 
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 }
 
+func writeStoreReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "resource not found", nil)
+		return
+	}
+	if errors.Is(err, store.ErrInvalidCursor) {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "invalid cursor", nil)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
 var errUnauthorized = errors.New("unauthorized")
 
 func (s *Server) authenticate(r *http.Request) (domain.Agent, error) {
@@ -425,6 +510,129 @@ func validateOptionalBytes(field string, value *string, max int) error {
 		return fmt.Errorf("%s exceeds %d bytes", field, max)
 	}
 	return nil
+}
+
+type requestOptionError struct {
+	Code    string
+	Message string
+	Field   string
+}
+
+func (e requestOptionError) Error() string {
+	return e.Message
+}
+
+func writeRequestOptionError(w http.ResponseWriter, err error) {
+	var optionErr requestOptionError
+	if errors.As(err, &optionErr) {
+		details := map[string]any{}
+		if optionErr.Field != "" {
+			details["field"] = optionErr.Field
+		}
+		status := http.StatusBadRequest
+		code := optionErr.Code
+		if code == "" {
+			code = "invalid_request"
+		}
+		writeError(w, status, code, optionErr.Message, details)
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+}
+
+func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
+	limit, cursor, err := parsePagination(r, "tasks", map[string]bool{
+		"limit":  true,
+		"cursor": true,
+		"state":  true,
+		"owner":  true,
+	})
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
+
+	values := r.URL.Query()
+	var states []domain.TaskState
+	for _, value := range values["state"] {
+		state := domain.TaskState(value)
+		if state != domain.TaskStateActive && state != domain.TaskStateCompleted && state != domain.TaskStateAbandoned {
+			return store.TaskListOptions{}, requestOptionError{Message: "invalid state filter", Field: "state"}
+		}
+		states = append(states, state)
+	}
+
+	var owner *uuid.UUID
+	if ownerValues := values["owner"]; len(ownerValues) > 0 {
+		if len(ownerValues) > 1 {
+			return store.TaskListOptions{}, requestOptionError{Message: "owner filter may appear only once", Field: "owner"}
+		}
+		parsedOwner, err := uuid.Parse(ownerValues[0])
+		if err != nil {
+			return store.TaskListOptions{}, requestOptionError{Message: "invalid owner UUID", Field: "owner"}
+		}
+		owner = &parsedOwner
+	}
+
+	return store.TaskListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		States: states,
+		Owner:  owner,
+		Grace:  defaultVisibilityGrace,
+	}, nil
+}
+
+func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {
+	values := r.URL.Query()
+	for key := range values {
+		if !allowed[key] {
+			return 0, store.Cursor{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
+		}
+	}
+
+	limit := 50
+	if limitValues := values["limit"]; len(limitValues) > 0 {
+		if len(limitValues) > 1 {
+			return 0, store.Cursor{}, requestOptionError{Message: "limit may appear only once", Field: "limit"}
+		}
+		parsedLimit, err := strconv.Atoi(limitValues[0])
+		if err != nil || parsedLimit < 1 {
+			return 0, store.Cursor{}, requestOptionError{Message: "limit must be an integer greater than zero", Field: "limit"}
+		}
+		limit = parsedLimit
+		if limit > 200 {
+			limit = 200
+		}
+	}
+
+	cursorValue := ""
+	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
+		if len(cursorValues) > 1 {
+			return 0, store.Cursor{}, requestOptionError{Message: "cursor may appear only once", Field: "cursor"}
+		}
+		cursorValue = cursorValues[0]
+	}
+	cursor, err := store.DecodeCursor(stream, cursorValue)
+	if err != nil {
+		return 0, store.Cursor{}, requestOptionError{Code: "invalid_cursor", Message: "invalid cursor", Field: "cursor"}
+	}
+	return limit, cursor, nil
+}
+
+func writePage[T any](w http.ResponseWriter, items []T, cursor store.Cursor, hasMore bool) {
+	if items == nil {
+		items = []T{}
+	}
+	encodedCursor, err := store.EncodeCursor(cursor)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, pageEnvelope[T]{
+		Items:      items,
+		NextCursor: encodedCursor,
+		HasMore:    hasMore,
+	})
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {

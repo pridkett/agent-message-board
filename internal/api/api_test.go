@@ -95,6 +95,52 @@ func (f *fakeAgentStore) ReopenTask(_ context.Context, taskID, actorAgentID uuid
 	return f.transitionTask(taskID, actorAgentID, domain.TaskStateActive, nil)
 }
 
+func (f *fakeAgentStore) ListTasks(_ context.Context, opts store.TaskListOptions) (store.TaskPage, error) {
+	items := []domain.Task{}
+	if f.task.ID != uuid.Nil {
+		include := true
+		if opts.Owner != nil && f.task.OwnerAgentID != *opts.Owner {
+			include = false
+		}
+		if len(opts.States) > 0 {
+			include = false
+			for _, state := range opts.States {
+				if f.task.State == state {
+					include = true
+					break
+				}
+			}
+		}
+		if include {
+			items = append(items, f.task)
+		}
+	}
+	return store.TaskPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
+func (f *fakeAgentStore) ListTaskEvents(_ context.Context, opts store.TaskEventListOptions) (store.TaskEventPage, error) {
+	if f.task.ID != opts.TaskID {
+		return store.TaskEventPage{}, store.ErrNotFound
+	}
+	event := domain.TaskEvent{
+		ID:           uuid.MustParse("0198f500-a081-7293-84b5-60718293a415"),
+		TaskID:       opts.TaskID,
+		ActorAgentID: f.task.OwnerAgentID,
+		Kind:         domain.TaskEventCompleted,
+		OldState:     ptrState(domain.TaskStateActive),
+		NewState:     ptrState(domain.TaskStateCompleted),
+		Detail:       ptr("Finished the migration."),
+		CreatedAt:    time.Date(2026, 8, 7, 18, 20, 15, 771203000, time.UTC),
+	}
+	return store.TaskEventPage{
+		Items:      []domain.TaskEvent{event},
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + 1},
+	}, nil
+}
+
 func (f *fakeAgentStore) transitionTask(taskID, actorAgentID uuid.UUID, state domain.TaskState, summary *string) (domain.Task, error) {
 	if f.task.ID != taskID {
 		return domain.Task{}, store.ErrNotFound
@@ -329,6 +375,77 @@ func TestGetTask(t *testing.T) {
 	}
 }
 
+func TestListTasks(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?state=active&owner=0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f&limit=1", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.Task `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+		HasMore    bool          `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 {
+		t.Fatalf("items length = %d, want 1", len(body.Items))
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListTasksRejectsInvalidCursor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks?cursor=not-a-cursor", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
+}
+
+func TestListTaskEvents(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/0198f200-6c4d-7e5f-a061-2c3d4e5f6071/events?limit=2", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.TaskEvent `json:"items"`
+		NextCursor string             `json:"next_cursor"`
+		HasMore    bool               `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].Kind != domain.TaskEventCompleted {
+		t.Fatalf("items = %+v", body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
 func TestUpdateTaskClearsDescription(t *testing.T) {
 	token := "coord_test"
 	agents := fakeStoreWithTask(token)
@@ -456,6 +573,14 @@ func fakeStoreWithTask(token string) *fakeAgentStore {
 			UpdatedAt:    time.Date(2026, 8, 7, 15, 0, 2, 118234000, time.UTC),
 		},
 	}
+}
+
+func ptr(s string) *string {
+	return &s
+}
+
+func ptrState(s domain.TaskState) *domain.TaskState {
+	return &s
 }
 
 func assertErrorCode(t *testing.T, body []byte, want string) {

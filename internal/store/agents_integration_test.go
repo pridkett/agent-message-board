@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/pridkett/agent-message-board/internal/auth"
 	"github.com/pridkett/agent-message-board/internal/domain"
@@ -112,10 +113,16 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("reopened task = %+v", reopened)
 	}
 
-	events, err := s.TaskEvents(ctx, task.ID)
+	eventsPage, err := s.ListTaskEvents(ctx, store.TaskEventListOptions{
+		TaskID: task.ID,
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "task_events"},
+		Grace:  0,
+	})
 	if err != nil {
 		t.Fatalf("task events: %v", err)
 	}
+	events := eventsPage.Items
 	if len(events) != 3 {
 		t.Fatalf("event count = %d, want 3: %+v", len(events), events)
 	}
@@ -127,6 +134,48 @@ func TestAgentStoreIntegration(t *testing.T) {
 	}
 	if events[2].Kind != domain.TaskEventReopened || events[2].OldState == nil || *events[2].OldState != domain.TaskStateCompleted || events[2].NewState == nil || *events[2].NewState != domain.TaskStateActive {
 		t.Fatalf("reopen event = %+v", events[2])
+	}
+
+	taskPage, err := s.ListTasks(ctx, store.TaskListOptions{
+		Limit:  1,
+		Cursor: store.Cursor{Stream: "tasks"},
+		States: []domain.TaskState{domain.TaskStateActive},
+		Owner:  &agentA.ID,
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	if len(taskPage.Items) != 1 || taskPage.Items[0].ID != task.ID {
+		t.Fatalf("task page = %+v", taskPage)
+	}
+	if taskPage.NextCursor.Seq == 0 {
+		t.Fatalf("next task cursor not advanced: %+v", taskPage.NextCursor)
+	}
+
+	eventPage, err := s.ListTaskEvents(ctx, store.TaskEventListOptions{
+		TaskID: task.ID,
+		Limit:  2,
+		Cursor: store.Cursor{Stream: "task_events"},
+		Grace:  time.Duration(0),
+	})
+	if err != nil {
+		t.Fatalf("list task events: %v", err)
+	}
+	if len(eventPage.Items) != 2 || !eventPage.HasMore {
+		t.Fatalf("event page = %+v, want 2 items and has_more", eventPage)
+	}
+	nextEventPage, err := s.ListTaskEvents(ctx, store.TaskEventListOptions{
+		TaskID: task.ID,
+		Limit:  2,
+		Cursor: eventPage.NextCursor,
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list next task events: %v", err)
+	}
+	if len(nextEventPage.Items) != 1 || nextEventPage.HasMore {
+		t.Fatalf("next event page = %+v, want final single item", nextEventPage)
 	}
 }
 

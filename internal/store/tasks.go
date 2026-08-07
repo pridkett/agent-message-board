@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +19,37 @@ type TaskUpdate struct {
 	Title          *string
 	Description    *string
 	DescriptionSet bool
+}
+
+// TaskListOptions controls cursor-paginated task listing.
+type TaskListOptions struct {
+	Limit  int
+	Cursor Cursor
+	States []domain.TaskState
+	Owner  *uuid.UUID
+	Grace  time.Duration
+}
+
+// TaskPage is one cursor-paginated task page.
+type TaskPage struct {
+	Items      []domain.Task
+	NextCursor Cursor
+	HasMore    bool
+}
+
+// TaskEventListOptions controls cursor-paginated task event listing.
+type TaskEventListOptions struct {
+	TaskID uuid.UUID
+	Limit  int
+	Cursor Cursor
+	Grace  time.Duration
+}
+
+// TaskEventPage is one cursor-paginated task-event page.
+type TaskEventPage struct {
+	Items      []domain.TaskEvent
+	NextCursor Cursor
+	HasMore    bool
 }
 
 // CreateTask inserts a new active task owned by ownerAgentID.
@@ -231,49 +264,158 @@ func (s *Store) TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error)
 	return task, nil
 }
 
-// TaskEvents returns a task's immutable history in creation order.
-func (s *Store) TaskEvents(ctx context.Context, taskID uuid.UUID) ([]domain.TaskEvent, error) {
+// ListTasks returns one cursor-paginated task page in seq order.
+func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, error) {
+	limit := opts.Limit
+	if limit < 1 {
+		limit = 50
+	}
+	args := []any{opts.Cursor.Seq, opts.Grace, limit + 1}
+	conditions := []string{"seq > $1", "created_at <= now() - $2::interval"}
+
+	if len(opts.States) > 0 {
+		states := make([]string, len(opts.States))
+		for i, state := range opts.States {
+			states[i] = string(state)
+		}
+		args = append(args, states)
+		conditions = append(conditions, fmt.Sprintf("state = ANY($%d::text[])", len(args)))
+	}
+	if opts.Owner != nil {
+		args = append(args, *opts.Owner)
+		conditions = append(conditions, fmt.Sprintf("owner_agent_id = $%d", len(args)))
+	}
+
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, task_id, actor_agent_id, kind, old_state, new_state, detail, created_at
-		FROM task_events
-		WHERE task_id = $1
-		ORDER BY created_at ASC, id ASC
-	`, taskID)
+		SELECT id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at, seq
+		FROM tasks
+		WHERE `+strings.Join(conditions, " AND ")+`
+		ORDER BY seq ASC
+		LIMIT $3
+	`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: list task events: %w", err)
+		return TaskPage{}, fmt.Errorf("store: list tasks: %w", err)
 	}
 	defer rows.Close()
 
-	var events []domain.TaskEvent
+	var (
+		items   []domain.Task
+		lastSeq = opts.Cursor.Seq
+		seen    int
+	)
 	for rows.Next() {
-		var event domain.TaskEvent
-		var oldState, newState sql.NullString
+		var task domain.Task
+		var seq int64
+		seen++
 		if err := rows.Scan(
-			&event.ID,
-			&event.TaskID,
-			&event.ActorAgentID,
-			&event.Kind,
-			&oldState,
-			&newState,
-			&event.Detail,
-			&event.CreatedAt,
+			&task.ID,
+			&task.OwnerAgentID,
+			&task.Title,
+			&task.Description,
+			&task.State,
+			&task.CompletionSummary,
+			&task.CreatedAt,
+			&task.UpdatedAt,
+			&task.ClosedAt,
+			&seq,
 		); err != nil {
-			return nil, fmt.Errorf("store: scan task event: %w", err)
+			return TaskPage{}, fmt.Errorf("store: scan task: %w", err)
 		}
-		if oldState.Valid {
-			state := domain.TaskState(oldState.String)
-			event.OldState = &state
+		if len(items) < limit {
+			items = append(items, task)
+			lastSeq = seq
 		}
-		if newState.Valid {
-			state := domain.TaskState(newState.String)
-			event.NewState = &state
-		}
-		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: iterate task events: %w", err)
+		return TaskPage{}, fmt.Errorf("store: iterate tasks: %w", err)
 	}
-	return events, nil
+	return TaskPage{
+		Items:      items,
+		NextCursor: Cursor{Stream: opts.Cursor.Stream, Seq: lastSeq},
+		HasMore:    seen > limit,
+	}, nil
+}
+
+// ListTaskEvents returns one cursor-paginated task event page in seq order.
+func (s *Store) ListTaskEvents(ctx context.Context, opts TaskEventListOptions) (TaskEventPage, error) {
+	if _, err := s.TaskByID(ctx, opts.TaskID); err != nil {
+		return TaskEventPage{}, err
+	}
+
+	limit := opts.Limit
+	if limit < 1 {
+		limit = 50
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, task_id, actor_agent_id, kind, old_state, new_state, detail, created_at, seq
+		FROM task_events
+		WHERE task_id = $1
+			AND seq > $2
+			AND created_at <= now() - $3::interval
+		ORDER BY seq ASC
+		LIMIT $4
+	`, opts.TaskID, opts.Cursor.Seq, opts.Grace, limit+1)
+	if err != nil {
+		return TaskEventPage{}, fmt.Errorf("store: list task events: %w", err)
+	}
+	defer rows.Close()
+
+	var (
+		items   []domain.TaskEvent
+		lastSeq = opts.Cursor.Seq
+		seen    int
+	)
+	for rows.Next() {
+		seen++
+		event, seq, err := scanTaskEvent(rows)
+		if err != nil {
+			return TaskEventPage{}, err
+		}
+		if len(items) < limit {
+			items = append(items, event)
+			lastSeq = seq
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return TaskEventPage{}, fmt.Errorf("store: iterate task events: %w", err)
+	}
+	return TaskEventPage{
+		Items:      items,
+		NextCursor: Cursor{Stream: opts.Cursor.Stream, Seq: lastSeq},
+		HasMore:    seen > limit,
+	}, nil
+}
+
+type taskEventScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTaskEvent(row taskEventScanner) (domain.TaskEvent, int64, error) {
+	var event domain.TaskEvent
+	var oldState, newState sql.NullString
+	var seq int64
+	if err := row.Scan(
+		&event.ID,
+		&event.TaskID,
+		&event.ActorAgentID,
+		&event.Kind,
+		&oldState,
+		&newState,
+		&event.Detail,
+		&event.CreatedAt,
+		&seq,
+	); err != nil {
+		return domain.TaskEvent{}, 0, fmt.Errorf("store: scan task event: %w", err)
+	}
+	if oldState.Valid {
+		state := domain.TaskState(oldState.String)
+		event.OldState = &state
+	}
+	if newState.Valid {
+		state := domain.TaskState(newState.String)
+		event.NewState = &state
+	}
+	return event, seq, nil
 }
 
 type taskTx interface {
