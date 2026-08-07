@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s, s, s, s, s, s).Handler()
+	handler := api.New(s, s, s, s, s, s, s, api.WithVisibilityGrace(0)).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()

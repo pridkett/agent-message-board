@@ -103,15 +103,28 @@ type Server struct {
 	feed      FeedStore
 	search    SearchStore
 	ready     ReadyChecker
+	grace     time.Duration
+}
+
+// Option customizes server construction.
+type Option func(*Server)
+
+// WithVisibilityGrace overrides the ADR 0005 visibility grace window (GRACE).
+func WithVisibilityGrace(grace time.Duration) Option {
+	return func(s *Server) { s.grace = grace }
 }
 
 // New constructs an API server.
-func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, feed FeedStore, ready ReadyChecker) *Server {
+func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, feed FeedStore, ready ReadyChecker, opts ...Option) *Server {
 	var search SearchStore
 	if candidate, ok := feed.(SearchStore); ok {
 		search = candidate
 	}
-	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready}
+	server := &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready, grace: defaultVisibilityGrace}
+	for _, opt := range opts {
+		opt(server)
+	}
+	return server
 }
 
 // Handler returns the HTTP routing tree.
@@ -428,7 +441,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts, err := parseTaskListOptions(r)
+	opts, err := parseTaskListOptions(r, s.grace)
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -496,7 +509,7 @@ func (s *Server) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
 		TaskID: taskID,
 		Limit:  limit,
 		Cursor: cursor,
-		Grace:  defaultVisibilityGrace,
+		Grace:  s.grace,
 	})
 	if err != nil {
 		writeStoreReadError(w, err)
@@ -534,7 +547,7 @@ func (s *Server) handleListTaskPosts(w http.ResponseWriter, r *http.Request) {
 		Limit:  limit,
 		Cursor: cursor,
 		Task:   &taskID,
-		Grace:  defaultVisibilityGrace,
+		Grace:  s.grace,
 	})
 	if err != nil {
 		writeStoreReadError(w, err)
@@ -567,7 +580,7 @@ func (s *Server) handleListTaskArtifacts(w http.ResponseWriter, r *http.Request)
 	page, err := s.artifacts.ListTaskArtifacts(r.Context(), taskID, store.ArtifactListOptions{
 		Limit:  limit,
 		Cursor: cursor,
-		Grace:  defaultVisibilityGrace,
+		Grace:  s.grace,
 	})
 	if err != nil {
 		writeStoreReadError(w, err)
@@ -663,7 +676,7 @@ func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	opts, err := parsePostListOptions(r)
+	opts, err := parsePostListOptions(r, s.grace)
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -689,7 +702,7 @@ func (s *Server) handleListPostReplies(w http.ResponseWriter, r *http.Request) {
 			PostID: postID,
 			Limit:  limit,
 			Cursor: cursor,
-			Grace:  defaultVisibilityGrace,
+			Grace:  s.grace,
 		})
 		if err != nil {
 			writeStoreReadError(w, err)
@@ -717,7 +730,7 @@ func (s *Server) handleListPostTree(w http.ResponseWriter, r *http.Request) {
 			PostID: postID,
 			Limit:  limit,
 			Cursor: cursor,
-			Grace:  defaultVisibilityGrace,
+			Grace:  s.grace,
 			Depth:  depth,
 		})
 		if err != nil {
@@ -762,7 +775,7 @@ func (s *Server) handleListPostArtifacts(w http.ResponseWriter, r *http.Request)
 		page, err := s.artifacts.ListPostArtifacts(r.Context(), postID, store.ArtifactListOptions{
 			Limit:  limit,
 			Cursor: cursor,
-			Grace:  defaultVisibilityGrace,
+			Grace:  s.grace,
 		})
 		if err != nil {
 			writeStoreReadError(w, err)
@@ -832,7 +845,7 @@ func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	opts, err := parseArtifactListOptions(r)
+	opts, err := parseArtifactListOptions(r, s.grace)
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -1015,7 +1028,7 @@ func (s *Server) handleListFeed(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	opts, err := parseFeedListOptions(r)
+	opts, err := parseFeedListOptions(r, s.grace)
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -1048,7 +1061,7 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	page, err := s.feed.ListInbox(r.Context(), agent.ID, store.FeedListOptions{
 		Limit:  limit,
 		Cursor: cursor,
-		Grace:  defaultVisibilityGrace,
+		Grace:  s.grace,
 	})
 	if err != nil {
 		writeStoreReadError(w, err)
@@ -1106,7 +1119,7 @@ func (s *Server) handleListAgentActivity(w http.ResponseWriter, r *http.Request)
 	page, err := s.feed.ListAgentActivity(r.Context(), agentID, store.FeedListOptions{
 		Limit:  limit,
 		Cursor: cursor,
-		Grace:  defaultVisibilityGrace,
+		Grace:  s.grace,
 	})
 	if err != nil {
 		writeAgentReadError(w, err, agentID)
@@ -1135,7 +1148,7 @@ func (s *Server) handleListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		writeAgentReadError(w, err, agentID)
 		return
 	}
-	opts, err := parseAgentTaskListOptions(r, agentID)
+	opts, err := parseAgentTaskListOptions(r, agentID, s.grace)
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -1691,7 +1704,7 @@ func writeRequestOptionError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 }
 
-func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
+func parseTaskListOptions(r *http.Request, grace time.Duration) (store.TaskListOptions, error) {
 	limit, cursor, err := parsePagination(r, "tasks", map[string]bool{
 		"limit":  true,
 		"cursor": true,
@@ -1725,11 +1738,11 @@ func parseTaskListOptions(r *http.Request) (store.TaskListOptions, error) {
 		Cursor: cursor,
 		States: states,
 		Owner:  owner,
-		Grace:  defaultVisibilityGrace,
+		Grace:  grace,
 	}, nil
 }
 
-func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID) (store.TaskListOptions, error) {
+func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID, grace time.Duration) (store.TaskListOptions, error) {
 	stream := "agent_tasks:" + agentID.String()
 	limit, cursor, err := parsePagination(r, stream, map[string]bool{
 		"limit":  true,
@@ -1748,7 +1761,7 @@ func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID) (store.TaskLi
 		Cursor: cursor,
 		States: states,
 		Owner:  &agentID,
-		Grace:  defaultVisibilityGrace,
+		Grace:  grace,
 	}, nil
 }
 
@@ -1782,7 +1795,7 @@ func parseTreeDepth(r *http.Request) (int, error) {
 	return depth, nil
 }
 
-func parsePostListOptions(r *http.Request) (store.PostListOptions, error) {
+func parsePostListOptions(r *http.Request, grace time.Duration) (store.PostListOptions, error) {
 	limit, cursor, err := parsePagination(r, "posts", map[string]bool{
 		"limit":  true,
 		"cursor": true,
@@ -1823,11 +1836,11 @@ func parsePostListOptions(r *http.Request) (store.PostListOptions, error) {
 		Cursor: cursor,
 		Author: author,
 		Task:   task,
-		Grace:  defaultVisibilityGrace,
+		Grace:  grace,
 	}, nil
 }
 
-func parseArtifactListOptions(r *http.Request) (store.ArtifactListOptions, error) {
+func parseArtifactListOptions(r *http.Request, grace time.Duration) (store.ArtifactListOptions, error) {
 	limit, cursor, err := parsePagination(r, "artifacts", map[string]bool{
 		"limit":  true,
 		"cursor": true,
@@ -1882,11 +1895,11 @@ func parseArtifactListOptions(r *http.Request) (store.ArtifactListOptions, error
 		Author: author,
 		Task:   task,
 		Kind:   kind,
-		Grace:  defaultVisibilityGrace,
+		Grace:  grace,
 	}, nil
 }
 
-func parseFeedListOptions(r *http.Request) (store.FeedListOptions, error) {
+func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		if key != "limit" && key != "cursor" && key != "type" && key != "tail" {
@@ -1950,7 +1963,7 @@ func parseFeedListOptions(r *http.Request) (store.FeedListOptions, error) {
 	return store.FeedListOptions{
 		Limit:  limit,
 		Cursor: cursor,
-		Grace:  defaultVisibilityGrace,
+		Grace:  grace,
 		Types:  types,
 		Tail:   tail,
 	}, nil

@@ -19,7 +19,7 @@ import (
 
 func TestCLIEndToEndAgainstRealAPI(t *testing.T) {
 	s := testIntegrationStore(t)
-	server := httptest.NewServer(api.New(s, s, s, s, s, s, s).Handler())
+	server := httptest.NewServer(api.New(s, s, s, s, s, s, s, api.WithVisibilityGrace(0)).Handler())
 	t.Cleanup(server.Close)
 
 	home := t.TempDir()
