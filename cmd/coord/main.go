@@ -1,14 +1,23 @@
 // Command coord is the command-line client for the agent message board.
-//
-// The full CLI surface is specified in docs/spec/cli.md. This initial
-// entrypoint establishes the binary, version/help behavior, and usage-error
-// contract while the API-backed commands are implemented.
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 var version = "dev"
@@ -20,33 +29,771 @@ const usage = `usage: coord <noun> <verb> [args] [flags]
 The full command contract is documented in docs/spec/cli.md.
 `
 
+type cliConfig struct {
+	DefaultProfile string                `json:"default_profile"`
+	Profiles       map[string]cliProfile `json:"profiles"`
+}
+
+type cliProfile struct {
+	ServerURL string `json:"server_url"`
+	AgentID   string `json:"agent_id"`
+	Token     string `json:"token"`
+	Name      string `json:"name,omitempty"`
+}
+
+type cursorState struct {
+	Version int                               `json:"version"`
+	Cursors map[string]map[string]*cursorSlot `json:"cursors"`
+}
+
+type cursorSlot struct {
+	Cursor  string `json:"cursor"`
+	SavedAt string `json:"saved_at"`
+}
+
+type globals struct {
+	ServerURL string
+	Profile   string
+	Config    string
+	JSON      bool
+	NoJSON    bool
+	Quiet     bool
+	Timeout   time.Duration
+	Retries   int
+}
+
+type resolvedConfig struct {
+	Globals globals
+	Profile cliProfile
+	Config  cliConfig
+}
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	code, err := runWithEnv(args, stdout, stderr, os.Environ(), http.DefaultClient)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err.Error())
+	}
+	return code
+}
+
+func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
-		return 2
+		return 2, nil
 	}
-
-	switch args[0] {
-	case "--version":
+	if args[0] == "--version" {
 		if len(args) != 1 {
-			_, _ = fmt.Fprintln(stderr, "error: --version does not accept arguments")
-			return 2
+			return 2, errors.New("error: --version does not accept arguments")
 		}
 		_, _ = fmt.Fprintf(stdout, "coord %s\n", version)
-		return 0
-	case "--help", "-h":
+		return 0, nil
+	}
+	if args[0] == "--help" || args[0] == "-h" {
 		if len(args) != 1 {
-			_, _ = fmt.Fprintf(stderr, "error: %s does not accept arguments\n", args[0])
-			return 2
+			return 2, fmt.Errorf("error: %s does not accept arguments", args[0])
 		}
 		_, _ = fmt.Fprint(stdout, usage)
-		return 0
-	default:
-		_, _ = fmt.Fprintf(stderr, "error: command %q is not implemented yet; see docs/spec/cli.md\n", args[0])
-		return 2
+		return 0, nil
 	}
+
+	globals, remaining, err := parseGlobals(args, envMap(env))
+	if err != nil {
+		return 2, err
+	}
+	if len(remaining) == 0 {
+		return 2, errors.New("error: missing command")
+	}
+	if globals.JSON && globals.NoJSON {
+		return 2, errors.New("error: --json and --no-json are mutually exclusive")
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+
+	switch remaining[0] {
+	case "register":
+		return runRegister(remaining[1:], globals, stdout, stderr, env, client)
+	case "whoami":
+		return runSimpleGet(remaining[1:], globals, stdout, stderr, env, client, "/api/v1/agents/me", true)
+	case "feed":
+		return runStream("feed", remaining[1:], globals, stdout, stderr, env, client)
+	case "inbox":
+		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
+	case "search":
+		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	default:
+		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
+	}
+}
+
+func parseGlobals(args []string, env map[string]string) (globals, []string, error) {
+	g := globals{
+		Profile: env["COORD_PROFILE"],
+		Config:  env["COORD_CONFIG"],
+		Timeout: 30 * time.Second,
+		Retries: 3,
+	}
+	if g.Config == "" {
+		g.Config = defaultConfigPath(env)
+	}
+	if env["COORD_SERVER_URL"] != "" {
+		g.ServerURL = env["COORD_SERVER_URL"]
+	}
+	remaining := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "--") || arg == "--" || !isGlobalFlag(arg) {
+			remaining = append(remaining, arg)
+			continue
+		}
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--server":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			g.ServerURL = v
+		case "--profile":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			g.Profile = v
+		case "--config":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			g.Config = v
+		case "--timeout":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			seconds, err := strconv.ParseFloat(v, 64)
+			if err != nil || seconds <= 0 {
+				return g, nil, errors.New("error: --timeout must be greater than zero")
+			}
+			g.Timeout = time.Duration(seconds * float64(time.Second))
+		case "--retries":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			retries, err := strconv.Atoi(v)
+			if err != nil || retries < 0 {
+				return g, nil, errors.New("error: --retries must be an integer greater than or equal to zero")
+			}
+			g.Retries = retries
+		case "--json":
+			g.JSON = true
+		case "--no-json":
+			g.NoJSON = true
+		case "--quiet":
+			g.Quiet = true
+		case "--no-color":
+		default:
+			return g, nil, fmt.Errorf("error: unknown global flag %s", name)
+		}
+	}
+	return g, remaining, nil
+}
+
+func isGlobalFlag(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	switch name {
+	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color":
+		return true
+	default:
+		return false
+	}
+}
+
+func runRegister(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	name, err := stringFlag(args, "--name", true)
+	if err != nil {
+		return 2, err
+	}
+	rc, err := resolve(g, env, false)
+	if err != nil {
+		return 2, err
+	}
+	if strings.TrimSpace(rc.Profile.ServerURL) == "" {
+		return 2, errors.New("error: register requires --server or COORD_SERVER_URL")
+	}
+	body, _ := json.Marshal(map[string]string{"name": name})
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/agents", nil, body, "")
+	if status < 200 || status > 299 {
+		return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+	}
+
+	var created struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(response, &created); err != nil {
+		return 1, fmt.Errorf("error: could not parse registration response: %w", err)
+	}
+	profileName := activeProfileName(rc.Globals, rc.Config)
+	if rc.Config.Profiles == nil {
+		rc.Config.Profiles = map[string]cliProfile{}
+	}
+	if _, exists := rc.Config.Profiles[profileName]; exists && !rc.Globals.Quiet {
+		_, _ = fmt.Fprintf(stderr, "warning: overwriting profile %q\n", profileName)
+	}
+	if rc.Config.DefaultProfile == "" {
+		rc.Config.DefaultProfile = profileName
+	}
+	rc.Config.Profiles[profileName] = cliProfile{
+		ServerURL: rc.Profile.ServerURL,
+		AgentID:   created.ID,
+		Token:     created.Token,
+		Name:      created.Name,
+	}
+	if err := writeJSONFile(rc.Globals.Config, rc.Config, 0o600); err != nil {
+		return 1, fmt.Errorf("error: could not write config: %w", err)
+	}
+	if replayed && !rc.Globals.Quiet {
+		_, _ = fmt.Fprintln(stderr, "notice: idempotent response replayed")
+	}
+	_, _ = stdout.Write(response)
+	_, _ = fmt.Fprintln(stdout)
+	return 0, nil
+}
+
+func runSimpleGet(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client, path string, authRequired bool) (int, error) {
+	if len(args) != 0 {
+		return 2, errors.New("error: command does not accept arguments")
+	}
+	rc, err := resolve(g, env, authRequired)
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, path, nil, nil, rc.Profile.Token)
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runStream(stream string, args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	flags, err := parseStreamFlags(stream, args)
+	if err != nil {
+		return 2, err
+	}
+	rc, err := resolve(g, env, true)
+	if err != nil {
+		return 2, err
+	}
+	if flags.sinceLast {
+		state, err := readCursorState(defaultStatePath(envMap(env)))
+		if err != nil {
+			return 2, err
+		}
+		if slot := state.cursor(activeProfileName(rc.Globals, rc.Config), stream); slot != nil {
+			flags.values.Set("cursor", slot.Cursor)
+		}
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token)
+	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
+	if code != 0 || !flags.sinceLast || flags.noSave {
+		return code, nil
+	}
+	next, err := pageNextCursor(response)
+	if err != nil {
+		return 1, err
+	}
+	if err := saveCursor(defaultStatePath(envMap(env)), activeProfileName(rc.Globals, rc.Config), stream, next); err != nil {
+		return 1, fmt.Errorf("error: could not save cursor: %w", err)
+	}
+	return 0, nil
+}
+
+func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("error: search requires QUERY")
+	}
+	query := args[0]
+	values := url.Values{"q": []string{query}}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--type":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			for _, typ := range splitCSV(v) {
+				if typ != "post" && typ != "task" && typ != "artifact" && typ != "agent" {
+					return 2, errors.New("error: --type must be post, task, artifact, or agent")
+				}
+				values.Add("type", typ)
+			}
+		case "--author", "--task":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			if _, err := uuid.Parse(v); err != nil {
+				return 2, fmt.Errorf("error: %s must be a UUID", name)
+			}
+			values.Set(strings.TrimPrefix(name, "--"), v)
+		case "--state":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			if v != "active" && v != "completed" && v != "abandoned" {
+				return 2, errors.New("error: --state must be active, completed, or abandoned")
+			}
+			values.Set("state", v)
+		case "--created-after", "--created-before":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			if _, err := time.Parse(time.RFC3339Nano, v); err != nil {
+				return 2, fmt.Errorf("error: %s must be an RFC3339 timestamp", name)
+			}
+			values.Set(strings.ReplaceAll(strings.TrimPrefix(name, "--"), "-", "_"), v)
+		case "--limit":
+			v, err := positiveIntFlag(name, readValue)
+			if err != nil {
+				return 2, err
+			}
+			values.Set("limit", v)
+		case "--cursor":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			values.Set("cursor", v)
+		default:
+			return 2, fmt.Errorf("error: unknown search flag %s", name)
+		}
+	}
+	rc, err := resolve(g, env, true)
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/search", values, nil, rc.Profile.Token)
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+type streamFlags struct {
+	values    url.Values
+	sinceLast bool
+	noSave    bool
+}
+
+func parseStreamFlags(stream string, args []string) (streamFlags, error) {
+	flags := streamFlags{values: url.Values{}}
+	hasCursor := false
+	hasTail := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value, hasValue := strings.Cut(arg, "=")
+		readValue := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			return args[i], nil
+		}
+		switch name {
+		case "--since-last":
+			flags.sinceLast = true
+		case "--no-save":
+			flags.noSave = true
+		case "--cursor":
+			v, err := readValue()
+			if err != nil {
+				return flags, err
+			}
+			flags.values.Set("cursor", v)
+			hasCursor = true
+		case "--tail":
+			if stream != "feed" {
+				return flags, errors.New("error: inbox does not support --tail")
+			}
+			v, err := positiveIntFlag(name, readValue)
+			if err != nil {
+				return flags, err
+			}
+			flags.values.Set("tail", v)
+			hasTail = true
+		case "--limit":
+			v, err := positiveIntFlag(name, readValue)
+			if err != nil {
+				return flags, err
+			}
+			flags.values.Set("limit", v)
+		case "--type":
+			if stream != "feed" {
+				return flags, errors.New("error: inbox does not support --type")
+			}
+			v, err := readValue()
+			if err != nil {
+				return flags, err
+			}
+			for _, typ := range splitCSV(v) {
+				if typ != "post" && typ != "task" && typ != "task_event" && typ != "artifact" {
+					return flags, errors.New("error: --type must be post, task, task_event, or artifact")
+				}
+				flags.values.Add("type", typ)
+			}
+		default:
+			return flags, fmt.Errorf("error: unknown %s flag %s", stream, name)
+		}
+	}
+	if flags.sinceLast && hasCursor {
+		return flags, errors.New("error: --since-last and --cursor are mutually exclusive")
+	}
+	if flags.sinceLast && hasTail {
+		return flags, errors.New("error: --since-last and --tail are mutually exclusive")
+	}
+	if flags.noSave && !flags.sinceLast {
+		return flags, errors.New("error: --no-save requires --since-last")
+	}
+	if hasCursor && hasTail {
+		return flags, errors.New("error: --cursor and --tail are mutually exclusive")
+	}
+	return flags, nil
+}
+
+func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error) {
+	envs := envMap(env)
+	cfg, err := readConfig(g.Config)
+	if err != nil {
+		return resolvedConfig{}, fmt.Errorf("error: could not read config: %w", err)
+	}
+	profileName := activeProfileName(g, cfg)
+	profile := cfg.Profiles[profileName]
+	if g.ServerURL != "" {
+		profile.ServerURL = g.ServerURL
+	}
+	if envs["COORD_TOKEN"] != "" {
+		profile.Token = envs["COORD_TOKEN"]
+	}
+	if envs["COORD_AGENT_ID"] != "" {
+		profile.AgentID = envs["COORD_AGENT_ID"]
+	}
+	if strings.TrimSpace(profile.ServerURL) == "" {
+		return resolvedConfig{}, errors.New("error: missing server URL: pass --server, set COORD_SERVER_URL, or configure a profile")
+	}
+	if _, err := url.ParseRequestURI(profile.ServerURL); err != nil {
+		return resolvedConfig{}, errors.New("error: server URL is invalid")
+	}
+	if authRequired && profile.Token == "" {
+		return resolvedConfig{}, errors.New("error: missing token: set COORD_TOKEN or configure a profile")
+	}
+	return resolvedConfig{Globals: g, Profile: profile, Config: cfg}, nil
+}
+
+func readConfig(path string) (cliConfig, error) {
+	cfg := cliConfig{Profiles: map[string]cliProfile{}}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = map[string]cliProfile{}
+	}
+	return cfg, nil
+}
+
+func doJSON(ctx context.Context, client *http.Client, g globals, method, serverURL, path string, query url.Values, body []byte, token string) (int, []byte, bool) {
+	attempts := g.Retries
+	if attempts == 0 {
+		attempts = 1
+	}
+	if g.Retries > 0 {
+		attempts = g.Retries
+	}
+	var lastStatus int
+	var lastBody []byte
+	var replayed bool
+	for attempt := 1; attempt <= attempts; attempt++ {
+		reqCtx, cancel := context.WithTimeout(ctx, g.Timeout)
+		req, err := http.NewRequestWithContext(reqCtx, method, buildURL(serverURL, path, query), bytes.NewReader(body))
+		if err != nil {
+			cancel()
+			return 1, []byte(`{"error":{"code":"invalid_request","message":"invalid request"}}`), false
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		}
+		req.Header.Set("Accept", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		cancel()
+		if err != nil {
+			lastStatus = 0
+			lastBody = []byte(fmt.Sprintf(`{"error":{"code":"unavailable","message":%q}}`, "request failed"))
+		} else {
+			replayed = resp.Header.Get("Idempotency-Replayed") == "true"
+			lastStatus = resp.StatusCode
+			lastBody, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if !retryableStatus(lastStatus) {
+				return lastStatus, lastBody, replayed
+			}
+		}
+		if attempt < attempts {
+			time.Sleep(backoff(attempt))
+		}
+	}
+	return lastStatus, lastBody, replayed
+}
+
+func handleHTTPResult(status int, body []byte, replayed bool, stdout, stderr io.Writer, quiet bool) int {
+	if status >= 200 && status <= 299 {
+		_, _ = stdout.Write(body)
+		_, _ = fmt.Fprintln(stdout)
+		if replayed && !quiet {
+			_, _ = fmt.Fprintln(stderr, "notice: idempotent response replayed")
+		}
+		return 0
+	}
+	if len(body) == 0 {
+		body = []byte(`{"error":{"code":"unexpected_response","message":"empty error response"}}`)
+	}
+	_, _ = stderr.Write(body)
+	_, _ = fmt.Fprintln(stderr)
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return 3
+	case http.StatusNotFound:
+		return 4
+	case http.StatusConflict:
+		return 5
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout, 0:
+		return 6
+	default:
+		return 1
+	}
+}
+
+func retryableStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable || status == http.StatusBadGateway || status == http.StatusGatewayTimeout || status == 0
+}
+
+func backoff(attempt int) time.Duration {
+	max := 500 * time.Millisecond * time.Duration(1<<(attempt-1))
+	if max > 8*time.Second {
+		max = 8 * time.Second
+	}
+	return time.Duration(rand.Int63n(int64(max) + 1))
+}
+
+func buildURL(serverURL, path string, query url.Values) string {
+	base := strings.TrimRight(serverURL, "/") + path
+	if len(query) == 0 {
+		return base
+	}
+	return base + "?" + query.Encode()
+}
+
+func stringFlag(args []string, name string, required bool) (string, error) {
+	var out string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, value, hasValue := strings.Cut(arg, "=")
+		if flag != name {
+			return "", fmt.Errorf("error: unknown flag %s", flag)
+		}
+		if out != "" {
+			return "", fmt.Errorf("error: %s may appear only once", name)
+		}
+		if !hasValue {
+			i++
+			if i >= len(args) {
+				return "", fmt.Errorf("error: %s requires a value", name)
+			}
+			value = args[i]
+		}
+		out = value
+	}
+	if required && strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("error: %s is required", name)
+	}
+	return out, nil
+}
+
+func positiveIntFlag(name string, readValue func() (string, error)) (string, error) {
+	v, err := readValue()
+	if err != nil {
+		return "", err
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return "", fmt.Errorf("error: %s must be an integer greater than zero", name)
+	}
+	return v, nil
+}
+
+func splitCSV(value string) []string {
+	var out []string
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func envMap(env []string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range env {
+		key, value, ok := strings.Cut(kv, "=")
+		if ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+func defaultConfigPath(env map[string]string) string {
+	root := env["XDG_CONFIG_HOME"]
+	if root == "" {
+		home := env["HOME"]
+		if home == "" {
+			home = "."
+		}
+		root = filepath.Join(home, ".config")
+	}
+	return filepath.Join(root, "coord", "config.json")
+}
+
+func defaultStatePath(env map[string]string) string {
+	root := env["XDG_STATE_HOME"]
+	if root == "" {
+		home := env["HOME"]
+		if home == "" {
+			home = "."
+		}
+		root = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(root, "coord", "cursors.json")
+}
+
+func activeProfileName(g globals, cfg cliConfig) string {
+	if g.Profile != "" {
+		return g.Profile
+	}
+	if cfg.DefaultProfile != "" {
+		return cfg.DefaultProfile
+	}
+	return "default"
+}
+
+func writeJSONFile(path string, value any, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readCursorState(path string) (cursorState, error) {
+	state := cursorState{Version: 1, Cursors: map[string]map[string]*cursorSlot{}}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return state, nil
+		}
+		return state, fmt.Errorf("could not read cursor state; use --cursor instead")
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, fmt.Errorf("could not parse cursor state; use --cursor instead")
+	}
+	if state.Version == 0 {
+		state.Version = 1
+	}
+	if state.Cursors == nil {
+		state.Cursors = map[string]map[string]*cursorSlot{}
+	}
+	return state, nil
+}
+
+func (s cursorState) cursor(profile, stream string) *cursorSlot {
+	if s.Cursors[profile] == nil {
+		return nil
+	}
+	return s.Cursors[profile][stream]
+}
+
+func saveCursor(path, profile, stream, cursor string) error {
+	state, err := readCursorState(path)
+	if err != nil {
+		return err
+	}
+	if state.Cursors[profile] == nil {
+		state.Cursors[profile] = map[string]*cursorSlot{}
+	}
+	state.Cursors[profile][stream] = &cursorSlot{
+		Cursor:  cursor,
+		SavedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	return writeJSONFile(path, state, 0o600)
+}
+
+func pageNextCursor(body []byte) (string, error) {
+	var page struct {
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return "", fmt.Errorf("error: could not parse page response: %w", err)
+	}
+	if page.NextCursor == "" {
+		return "", errors.New("error: page response did not include next_cursor")
+	}
+	return page.NextCursor, nil
 }
