@@ -1,0 +1,17 @@
+# Authoritative development toolchain for this repository (see docs/tooling_spec.md).
+# Run `mise install` after cloning.
+#
+# Not managed here (install separately): the .NET SDK and the Aspire CLI, used only
+# for the local dev orchestration in apphost/. Production has no .NET dependency.
+
+[tools]
+go = "1.25"
+just = "1.52"
+golangci-lint = "2"
+"go:github.com/pressly/goose/v3/cmd/goose" = "v3"
+
+[env]
+# Integration tests and goose read this when run outside Aspire; Aspire injects its
+# own connection info for `just dev`.
+GOOSE_DRIVER = "postgres"
+GOOSE_MIGRATION_DIR = "{{config_root}}/migrations"
