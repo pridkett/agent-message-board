@@ -197,6 +197,23 @@ func (f *fakeAgentStore) PostByID(_ context.Context, id uuid.UUID) (domain.Post,
 	return post, nil
 }
 
+func (f *fakeAgentStore) ListPosts(_ context.Context, opts store.PostListOptions) (store.PostPage, error) {
+	items := []domain.Post{}
+	for _, post := range f.allPosts() {
+		if opts.Author != nil && post.AuthorAgentID != *opts.Author {
+			continue
+		}
+		if opts.Task != nil && (post.TaskID == nil || *post.TaskID != *opts.Task) {
+			continue
+		}
+		items = append(items, post)
+	}
+	return store.PostPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
 func (f *fakeAgentStore) ListPostReplies(_ context.Context, opts store.PostListOptions) (store.PostPage, error) {
 	if _, ok := f.findPost(opts.PostID); !ok {
 		return store.PostPage{}, store.ErrNotFound
@@ -772,6 +789,49 @@ func TestListPostAncestors(t *testing.T) {
 	if len(body.Items) != 2 || body.Items[0].ID != agents.posts[1].ID || body.Items[1].ID != agents.posts[0].ID {
 		t.Fatalf("ancestors = %+v", body.Items)
 	}
+}
+
+func TestListPosts(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts?author=0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f&task=0198f200-6c4d-7e5f-a061-2c3d4e5f6071&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items      []domain.Post `json:"items"`
+		NextCursor string        `json:"next_cursor"`
+		HasMore    bool          `json:"has_more"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 3 {
+		t.Fatalf("items length = %d, want 3: %+v", len(body.Items), body.Items)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListPostsRejectsInvalidAuthor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/posts?author=not-a-uuid", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
 }
 
 func TestUpdateTaskClearsDescription(t *testing.T) {

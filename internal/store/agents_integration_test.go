@@ -168,6 +168,32 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("child tree page = %+v", childTreePage)
 	}
 
+	postsPage, err := s.ListPosts(ctx, store.PostListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "posts"},
+		Author: &agentB.ID,
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list posts by author: %v", err)
+	}
+	if len(postsPage.Items) != 2 || postsPage.Items[0].ID != replyPost.ID || postsPage.Items[1].ID != siblingPost.ID {
+		t.Fatalf("posts page by author = %+v", postsPage)
+	}
+
+	taskPostsPage, err := s.ListPosts(ctx, store.PostListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "posts"},
+		Task:   &task.ID,
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list posts by task: %v", err)
+	}
+	if len(taskPostsPage.Items) != 1 || taskPostsPage.Items[0].ID != rootPost.ID {
+		t.Fatalf("posts page by task = %+v", taskPostsPage)
+	}
+
 	ancestors, err := s.ListPostAncestors(ctx, childPost.ID)
 	if err != nil {
 		t.Fatalf("list post ancestors: %v", err)

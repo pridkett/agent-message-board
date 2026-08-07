@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,6 +33,8 @@ type PostListOptions struct {
 	Cursor Cursor
 	Grace  time.Duration
 	Depth  int
+	Author *uuid.UUID
+	Task   *uuid.UUID
 }
 
 // PostPage is one cursor-paginated post page.
@@ -138,6 +141,33 @@ func (s *Store) PostByID(ctx context.Context, id uuid.UUID) (domain.Post, error)
 	}
 	post.Quotes = quotes
 	return post, nil
+}
+
+// ListPosts returns posts in global seq order.
+func (s *Store) ListPosts(ctx context.Context, opts PostListOptions) (PostPage, error) {
+	limit := postLimit(opts.Limit)
+	args := []any{opts.Cursor.Seq, opts.Grace, limit + 1}
+	conditions := []string{"seq > $1", "created_at <= now() - $2::interval"}
+	if opts.Author != nil {
+		args = append(args, *opts.Author)
+		conditions = append(conditions, fmt.Sprintf("author_agent_id = $%d", len(args)))
+	}
+	if opts.Task != nil {
+		args = append(args, *opts.Task)
+		conditions = append(conditions, fmt.Sprintf("task_id = $%d", len(args)))
+	}
+
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at, seq
+		FROM posts
+		WHERE `+strings.Join(conditions, " AND ")+`
+		ORDER BY seq ASC
+		LIMIT $3
+	`, args...)
+	if err != nil {
+		return PostPage{}, fmt.Errorf("store: list posts: %w", err)
+	}
+	return scanPostPage(ctx, s.Pool, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
 }
 
 // ListPostReplies returns direct child posts in seq order.

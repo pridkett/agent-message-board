@@ -44,6 +44,7 @@ type TaskStore interface {
 type PostStore interface {
 	CreatePost(ctx context.Context, input store.CreatePostInput) (domain.Post, error)
 	PostByID(ctx context.Context, id uuid.UUID) (domain.Post, error)
+	ListPosts(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
 	ListPostReplies(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
 	ListPostTree(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
 	ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.Post, error)
@@ -83,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/reopen", s.handleReopenTask)
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.handleListTaskEvents)
 	mux.HandleFunc("POST /api/v1/posts", s.handleCreatePost)
+	mux.HandleFunc("GET /api/v1/posts", s.handleListPosts)
 	mux.HandleFunc("GET /api/v1/posts/{id}", s.handleGetPost)
 	mux.HandleFunc("GET /api/v1/posts/{id}/replies", s.handleListPostReplies)
 	mux.HandleFunc("GET /api/v1/posts/{id}/tree", s.handleListPostTree)
@@ -377,6 +379,30 @@ func (s *Server) handleGetPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, post)
+}
+
+func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.posts == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	opts, err := parsePostListOptions(r)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.posts.ListPosts(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
 }
 
 func (s *Server) handleListPostReplies(w http.ResponseWriter, r *http.Request) {
@@ -847,6 +873,51 @@ func parseTreeDepth(r *http.Request) (int, error) {
 		return maxPostDepth, nil
 	}
 	return depth, nil
+}
+
+func parsePostListOptions(r *http.Request) (store.PostListOptions, error) {
+	limit, cursor, err := parsePagination(r, "posts", map[string]bool{
+		"limit":  true,
+		"cursor": true,
+		"author": true,
+		"task":   true,
+	})
+	if err != nil {
+		return store.PostListOptions{}, err
+	}
+
+	values := r.URL.Query()
+	var author *uuid.UUID
+	if authorValues := values["author"]; len(authorValues) > 0 {
+		if len(authorValues) > 1 {
+			return store.PostListOptions{}, requestOptionError{Message: "author filter may appear only once", Field: "author"}
+		}
+		parsedAuthor, err := uuid.Parse(authorValues[0])
+		if err != nil {
+			return store.PostListOptions{}, requestOptionError{Message: "invalid author UUID", Field: "author"}
+		}
+		author = &parsedAuthor
+	}
+
+	var task *uuid.UUID
+	if taskValues := values["task"]; len(taskValues) > 0 {
+		if len(taskValues) > 1 {
+			return store.PostListOptions{}, requestOptionError{Message: "task filter may appear only once", Field: "task"}
+		}
+		parsedTask, err := uuid.Parse(taskValues[0])
+		if err != nil {
+			return store.PostListOptions{}, requestOptionError{Message: "invalid task UUID", Field: "task"}
+		}
+		task = &parsedTask
+	}
+
+	return store.PostListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Author: author,
+		Task:   task,
+		Grace:  defaultVisibilityGrace,
+	}, nil
 }
 
 func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {
