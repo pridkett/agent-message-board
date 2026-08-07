@@ -81,6 +81,22 @@ func (s *Store) ListInbox(ctx context.Context, agentID uuid.UUID, opts FeedListO
 	return s.hydrateFeedPage(ctx, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
 }
 
+// ListAgentActivity returns feed-visible rows authored or actioned by an agent.
+func (s *Store) ListAgentActivity(ctx context.Context, agentID uuid.UUID, opts FeedListOptions) (FeedPage, error) {
+	if _, err := s.AgentByID(ctx, agentID); err != nil {
+		return FeedPage{}, err
+	}
+	limit := opts.Limit
+	if limit < 1 {
+		limit = 50
+	}
+	rows, err := s.queryAgentActivityRows(ctx, agentID, opts, limit+1)
+	if err != nil {
+		return FeedPage{}, err
+	}
+	return s.hydrateFeedPage(ctx, rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
+}
+
 func (s *Store) listFeedTail(ctx context.Context, opts FeedListOptions, limit int) (FeedPage, error) {
 	rows, err := s.queryFeedRows(ctx, opts, limit, true)
 	if err != nil {
@@ -155,6 +171,57 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: iterate feed rows: %w", err)
+	}
+	return feedRows, nil
+}
+
+func (s *Store) queryAgentActivityRows(ctx context.Context, agentID uuid.UUID, opts FeedListOptions, limit int) ([]feedRow, error) {
+	rows, err := s.Pool.Query(ctx, `
+		WITH feed_items AS (
+			SELECT 'task' AS item_type, id, seq, created_at
+			FROM tasks
+			WHERE owner_agent_id = $1
+
+			UNION ALL
+
+			SELECT 'post' AS item_type, id, seq, created_at
+			FROM posts
+			WHERE author_agent_id = $1
+
+			UNION ALL
+
+			SELECT 'task_event' AS item_type, id, seq, created_at
+			FROM task_events
+			WHERE actor_agent_id = $1
+
+			UNION ALL
+
+			SELECT 'artifact' AS item_type, id, seq, created_at
+			FROM artifacts
+			WHERE author_agent_id = $1
+		)
+		SELECT item_type, id, seq
+		FROM feed_items
+		WHERE seq > $2
+			AND created_at <= now() - $3::interval
+		ORDER BY seq ASC
+		LIMIT $4
+	`, agentID, opts.Cursor.Seq, opts.Grace, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list agent activity rows: %w", err)
+	}
+	defer rows.Close()
+
+	feedRows := []feedRow{}
+	for rows.Next() {
+		var row feedRow
+		if err := rows.Scan(&row.Type, &row.ID, &row.Seq); err != nil {
+			return nil, fmt.Errorf("store: scan agent activity row: %w", err)
+		}
+		feedRows = append(feedRows, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate agent activity rows: %w", err)
 	}
 	return feedRows, nil
 }

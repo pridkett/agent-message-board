@@ -289,6 +289,27 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("post artifacts page = %+v", postArtifactsPage)
 	}
 
+	activityPage, err := s.ListAgentActivity(ctx, agentA.ID, store.FeedListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "agent_activity:" + agentA.ID.String()},
+		Grace:  0,
+	})
+	if err != nil {
+		t.Fatalf("list agent activity: %v", err)
+	}
+	if len(activityPage.Items) != 4 ||
+		activityPage.Items[0].Type != store.FeedItemTask ||
+		activityPage.Items[0].Task == nil ||
+		activityPage.Items[0].Task.ID != task.ID ||
+		activityPage.Items[3].Type != store.FeedItemArtifact ||
+		activityPage.Items[3].Artifact == nil ||
+		activityPage.Items[3].Artifact.ID != artifact.ID {
+		t.Fatalf("activity page = %+v", activityPage)
+	}
+	if activityPage.NextCursor.Seq == 0 {
+		t.Fatalf("next activity cursor not advanced: %+v", activityPage.NextCursor)
+	}
+
 	feedPage, err := s.ListFeed(ctx, store.FeedListOptions{
 		Limit:  10,
 		Cursor: store.Cursor{Stream: "feed"},

@@ -60,6 +60,25 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatalf("whoami leaked token: %#v", whoami)
 	}
 
+	getAgentReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+registered.ID, nil)
+	getAgentReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	getAgentRec := httptest.NewRecorder()
+	handler.ServeHTTP(getAgentRec, getAgentReq)
+
+	if getAgentRec.Code != http.StatusOK {
+		t.Fatalf("get agent status = %d, want %d; body=%s", getAgentRec.Code, http.StatusOK, getAgentRec.Body.String())
+	}
+	var gotAgent map[string]any
+	if err := json.Unmarshal(getAgentRec.Body.Bytes(), &gotAgent); err != nil {
+		t.Fatalf("decode get agent response: %v", err)
+	}
+	if gotAgent["id"] != registered.ID || gotAgent["name"] != registered.Name {
+		t.Fatalf("unexpected agent response: %#v", gotAgent)
+	}
+	if _, ok := gotAgent["token_hash"]; ok {
+		t.Fatalf("get agent leaked token hash: %#v", gotAgent)
+	}
+
 	var tokenHash string
 	err := s.Pool.QueryRow(whoamiReq.Context(), `SELECT token_hash FROM agents WHERE id = $1`, registered.ID).Scan(&tokenHash)
 	if err != nil {
@@ -267,6 +286,44 @@ func TestAgentAPIIntegration(t *testing.T) {
 	}
 	if len(listedArtifacts.Items) != 1 || listedArtifacts.Items[0].ID != createdArtifact.ID || listedArtifacts.Items[0].Content != nil || !listedArtifacts.Items[0].ContentOmitted || listedArtifacts.NextCursor == "" {
 		t.Fatalf("unexpected artifacts response: %+v", listedArtifacts)
+	}
+
+	activityReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+registered.ID+"/activity?limit=10", nil)
+	activityReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	activityRec := httptest.NewRecorder()
+	handler.ServeHTTP(activityRec, activityReq)
+
+	if activityRec.Code != http.StatusOK {
+		t.Fatalf("activity status = %d, want %d; body=%s", activityRec.Code, http.StatusOK, activityRec.Body.String())
+	}
+	var activity struct {
+		Items []struct {
+			Type string `json:"type"`
+			Task *struct {
+				ID string `json:"id"`
+			} `json:"task"`
+			Artifact *struct {
+				ID             string  `json:"id"`
+				Content        *string `json:"content"`
+				ContentOmitted bool    `json:"content_omitted"`
+			} `json:"artifact"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(activityRec.Body.Bytes(), &activity); err != nil {
+		t.Fatalf("decode activity response: %v", err)
+	}
+	var sawTask, sawArtifact bool
+	for _, item := range activity.Items {
+		if item.Type == "task" && item.Task != nil && item.Task.ID == createdTask.ID {
+			sawTask = true
+		}
+		if item.Type == "artifact" && item.Artifact != nil && item.Artifact.ID == createdArtifact.ID && item.Artifact.Content == nil && item.Artifact.ContentOmitted {
+			sawArtifact = true
+		}
+	}
+	if !sawTask || !sawArtifact || activity.NextCursor == "" {
+		t.Fatalf("unexpected activity response: %+v", activity)
 	}
 
 	taskArtifactsReq := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+createdTask.ID+"/artifacts?limit=2", nil)

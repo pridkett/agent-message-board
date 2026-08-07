@@ -29,6 +29,7 @@ const defaultVisibilityGrace = 5 * time.Second
 // AgentStore is the persistence surface required by the agent identity API.
 type AgentStore interface {
 	CreateAgent(ctx context.Context, name, tokenHash string) (domain.Agent, error)
+	AgentByID(ctx context.Context, id uuid.UUID) (domain.Agent, error)
 	AgentByToken(ctx context.Context, token string) (domain.Agent, error)
 }
 
@@ -74,6 +75,7 @@ type WatchStore interface {
 type FeedStore interface {
 	ListFeed(ctx context.Context, opts store.FeedListOptions) (store.FeedPage, error)
 	ListInbox(ctx context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error)
+	ListAgentActivity(ctx context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error)
 }
 
 // ReadyChecker reports whether the server can reach required dependencies.
@@ -104,6 +106,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("POST /api/v1/agents", s.handleRegisterAgent)
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleWhoami)
+	mux.HandleFunc("GET /api/v1/agents/{id}", s.handleGetAgent)
+	mux.HandleFunc("GET /api/v1/agents/{id}/activity", s.handleListAgentActivity)
 	mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)
 	mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.handleGetTask)
@@ -196,6 +200,30 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	agent, err := s.authenticate(r)
 	if err != nil {
 		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, publicAgent(agent))
+}
+
+func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.agents == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	agentID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	agent, err := s.agents.AgentByID(r.Context(), agentID)
+	if err != nil {
+		writeAgentReadError(w, err, agentID)
 		return
 	}
 	writeJSON(w, http.StatusOK, publicAgent(agent))
@@ -901,6 +929,40 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 	writeFeedPage(w, page)
 }
 
+func (s *Server) handleListAgentActivity(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.feed == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	agentID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	stream := "agent_activity:" + agentID.String()
+	limit, cursor, err := parsePagination(r, stream, map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.feed.ListAgentActivity(r.Context(), agentID, store.FeedListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+	})
+	if err != nil {
+		writeAgentReadError(w, err, agentID)
+		return
+	}
+	writeFeedPage(w, page)
+}
+
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
 	if !ok {
@@ -1075,6 +1137,18 @@ func writeTaskMutationError(w http.ResponseWriter, err error, taskID uuid.UUID) 
 func writeStoreReadError(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found", nil)
+		return
+	}
+	if errors.Is(err, store.ErrInvalidCursor) {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "invalid cursor", nil)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
+func writeAgentReadError(w http.ResponseWriter, err error, agentID uuid.UUID) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "agent not found", map[string]any{"agent_id": agentID.String()})
 		return
 	}
 	if errors.Is(err, store.ErrInvalidCursor) {

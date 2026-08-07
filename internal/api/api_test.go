@@ -54,6 +54,13 @@ func (f *fakeAgentStore) AgentByToken(_ context.Context, token string) (domain.A
 	return f.agent, nil
 }
 
+func (f *fakeAgentStore) AgentByID(_ context.Context, id uuid.UUID) (domain.Agent, error) {
+	if f.agent.ID != id {
+		return domain.Agent{}, store.ErrNotFound
+	}
+	return f.agent, nil
+}
+
 func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error) {
 	f.task = domain.Task{
 		ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
@@ -529,6 +536,35 @@ func (f *fakeAgentStore) ListInbox(_ context.Context, agentID uuid.UUID, opts st
 	}, nil
 }
 
+func (f *fakeAgentStore) ListAgentActivity(_ context.Context, agentID uuid.UUID, opts store.FeedListOptions) (store.FeedPage, error) {
+	if f.agent.ID != agentID {
+		return store.FeedPage{}, store.ErrNotFound
+	}
+	items := []store.FeedItem{}
+	if f.task.ID != uuid.Nil && f.task.OwnerAgentID == agentID {
+		task := f.task
+		items = append(items, store.FeedItem{Type: store.FeedItemTask, Task: &task})
+	}
+	for _, post := range f.allPosts() {
+		if post.AuthorAgentID != agentID {
+			continue
+		}
+		post := post
+		items = append(items, store.FeedItem{Type: store.FeedItemPost, Post: &post})
+	}
+	for _, artifact := range f.allArtifacts() {
+		if artifact.AuthorAgentID != agentID {
+			continue
+		}
+		artifact := artifact
+		items = append(items, store.FeedItem{Type: store.FeedItemArtifact, Artifact: &artifact})
+	}
+	return store.FeedPage{
+		Items:      items,
+		NextCursor: store.Cursor{Stream: opts.Cursor.Stream, Seq: opts.Cursor.Seq + int64(len(items))},
+	}, nil
+}
+
 func (f *fakeAgentStore) allWatches() []domain.Watch {
 	if len(f.watches) > 0 {
 		return f.watches
@@ -667,6 +703,53 @@ func TestWhoamiRejectsMissingToken(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 	assertErrorCode(t, rec.Body.Bytes(), "unauthorized")
+}
+
+func TestGetAgent(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["name"] != "refactor-bot" {
+		t.Fatalf("name = %#v", body["name"])
+	}
+	if body["token"] != nil || body["token_hash"] != nil {
+		t.Fatalf("get agent leaked credential material: %#v", body)
+	}
+}
+
+func TestGetAgentNotFound(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/0198f101-5b3c-7d4e-9f50-1b2c3d4e5f60", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "not_found")
 }
 
 func TestCreateTask(t *testing.T) {
@@ -1576,6 +1659,63 @@ func TestListInboxRejectsUnknownParameter(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
 	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestListAgentActivity(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String()+"/activity?limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			Type     store.FeedItemType `json:"type"`
+			Task     *domain.Task       `json:"task"`
+			Post     *domain.Post       `json:"post"`
+			Artifact *struct {
+				Content        *string `json:"content"`
+				ContentOmitted bool    `json:"content_omitted"`
+			} `json:"artifact"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 5 || body.Items[0].Type != store.FeedItemTask || body.Items[1].Type != store.FeedItemPost || body.Items[4].Type != store.FeedItemArtifact {
+		t.Fatalf("activity items = %+v", body.Items)
+	}
+	if body.Items[4].Artifact == nil || body.Items[4].Artifact.Content != nil || !body.Items[4].Artifact.ContentOmitted {
+		t.Fatalf("artifact collection fields = %+v", body.Items[4].Artifact)
+	}
+	if body.NextCursor == "" {
+		t.Fatal("next_cursor is empty")
+	}
+}
+
+func TestListAgentActivityRejectsFeedCursor(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	cursor, err := store.EncodeCursor(store.Cursor{Stream: "feed", Seq: 1})
+	if err != nil {
+		t.Fatalf("encode cursor: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+agents.agent.ID.String()+"/activity?cursor="+cursor, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_cursor")
 }
 
 func TestUpdateTaskClearsDescription(t *testing.T) {

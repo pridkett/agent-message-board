@@ -54,3 +54,8 @@ func (s *Store) AgentByToken(ctx context.Context, token string) (domain.Agent, e
 	}
 	return agent, nil
 }
+
+// AgentByID retrieves a public agent by ID.
+func (s *Store) AgentByID(ctx context.Context, id uuid.UUID) (domain.Agent, error) {
+	return agentByID(ctx, s.Pool, id)
+}
