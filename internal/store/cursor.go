@@ -15,17 +15,19 @@ var ErrInvalidCursor = errors.New("store: invalid cursor")
 type Cursor struct {
 	Stream string `json:"s"`
 	Seq    int64  `json:"seq"`
+	ID     string `json:"id,omitempty"`
 }
 
 type cursorPayload struct {
 	Version int    `json:"v"`
 	Stream  string `json:"s"`
 	Seq     int64  `json:"seq"`
+	ID      string `json:"id,omitempty"`
 }
 
 // EncodeCursor turns a stream/seq position into an opaque cursor.
 func EncodeCursor(cursor Cursor) (string, error) {
-	payload, err := json.Marshal(cursorPayload{Version: 1, Stream: cursor.Stream, Seq: cursor.Seq})
+	payload, err := json.Marshal(cursorPayload{Version: 1, Stream: cursor.Stream, Seq: cursor.Seq, ID: cursor.ID})
 	if err != nil {
 		return "", fmt.Errorf("store: encode cursor: %w", err)
 	}
@@ -49,5 +51,5 @@ func DecodeCursor(stream, value string) (Cursor, error) {
 	if payload.Version != 1 || payload.Stream != stream || payload.Seq < 0 {
 		return Cursor{}, ErrInvalidCursor
 	}
-	return Cursor{Stream: payload.Stream, Seq: payload.Seq}, nil
+	return Cursor{Stream: payload.Stream, Seq: payload.Seq, ID: payload.ID}, nil
 }

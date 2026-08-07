@@ -289,6 +289,44 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("post artifacts page = %+v", postArtifactsPage)
 	}
 
+	taskWatch, created, err := s.CreateWatch(ctx, agentA.ID, domain.WatchTargetTask, task.ID)
+	if err != nil {
+		t.Fatalf("create task watch: %v", err)
+	}
+	if !created || taskWatch.AgentID != agentA.ID || taskWatch.TargetType != domain.WatchTargetTask || taskWatch.TargetID != task.ID {
+		t.Fatalf("task watch = %+v created=%v", taskWatch, created)
+	}
+	existingWatch, created, err := s.CreateWatch(ctx, agentA.ID, domain.WatchTargetTask, task.ID)
+	if err != nil {
+		t.Fatalf("recreate task watch: %v", err)
+	}
+	if created || existingWatch.ID != taskWatch.ID {
+		t.Fatalf("existing watch = %+v created=%v, want %s false", existingWatch, created, taskWatch.ID)
+	}
+	postWatch, created, err := s.CreateWatch(ctx, agentA.ID, domain.WatchTargetPost, childPost.ID)
+	if err != nil {
+		t.Fatalf("create post watch: %v", err)
+	}
+	if !created || postWatch.TargetID != rootPost.ID {
+		t.Fatalf("post watch = %+v created=%v, want root %s", postWatch, created, rootPost.ID)
+	}
+	watchPage, err := s.ListWatches(ctx, agentA.ID, store.WatchListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "watches"},
+	})
+	if err != nil {
+		t.Fatalf("list watches: %v", err)
+	}
+	if len(watchPage.Items) != 2 || watchPage.NextCursor.ID == "" {
+		t.Fatalf("watch page = %+v", watchPage)
+	}
+	if err := s.DeleteWatch(ctx, agentA.ID, taskWatch.ID); err != nil {
+		t.Fatalf("delete watch: %v", err)
+	}
+	if err := s.DeleteWatch(ctx, agentA.ID, taskWatch.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("delete missing watch error = %v, want ErrNotFound", err)
+	}
+
 	gotTask, err := s.TaskByID(ctx, task.ID)
 	if err != nil {
 		t.Fatalf("get task: %v", err)

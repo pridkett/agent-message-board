@@ -15,6 +15,9 @@ var ErrForbidden = errors.New("store: forbidden")
 // ErrDepthExceeded is returned when a reply would exceed the configured depth cap.
 var ErrDepthExceeded = errors.New("store: depth exceeded")
 
+// ErrLimitExceeded is returned when a per-owner row cap would be exceeded.
+var ErrLimitExceeded = errors.New("store: limit exceeded")
+
 // InvalidTransitionError reports the current state for rejected task transitions.
 type InvalidTransitionError struct {
 	CurrentState domain.TaskState

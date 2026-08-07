@@ -63,6 +63,13 @@ type ArtifactStore interface {
 	ListPostArtifacts(ctx context.Context, postID uuid.UUID, opts store.ArtifactListOptions) (store.ArtifactPage, error)
 }
 
+// WatchStore is the persistence surface required by watch API endpoints.
+type WatchStore interface {
+	CreateWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetID uuid.UUID) (domain.Watch, bool, error)
+	ListWatches(ctx context.Context, agentID uuid.UUID, opts store.WatchListOptions) (store.WatchPage, error)
+	DeleteWatch(ctx context.Context, agentID, watchID uuid.UUID) error
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -74,12 +81,13 @@ type Server struct {
 	tasks     TaskStore
 	posts     PostStore
 	artifacts ArtifactStore
+	watches   WatchStore
 	ready     ReadyChecker
 }
 
 // New constructs an API server.
-func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, ready ReadyChecker) *Server {
-	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, ready: ready}
+func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, ready ReadyChecker) *Server {
+	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, ready: ready}
 }
 
 // Handler returns the HTTP routing tree.
@@ -109,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}/content", s.handleGetArtifactContent)
+	mux.HandleFunc("POST /api/v1/watches", s.handleCreateWatch)
+	mux.HandleFunc("GET /api/v1/watches", s.handleListWatches)
+	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
 	return mux
 }
 
@@ -210,6 +221,11 @@ type createArtifactRequest struct {
 	TaskID        *uuid.UUID          `json:"task_id"`
 	OriginPostID  *uuid.UUID          `json:"origin_post_id"`
 	Metadata      json.RawMessage     `json:"metadata"`
+}
+
+type createWatchRequest struct {
+	TargetType domain.WatchTargetType `json:"target_type"`
+	TargetID   uuid.UUID              `json:"target_id"`
 }
 
 type artifactResponse struct {
@@ -725,6 +741,96 @@ func (s *Server) handleGetArtifactContent(w http.ResponseWriter, r *http.Request
 	_, _ = io.WriteString(w, *artifact.Content)
 }
 
+func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.watches == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	var req createWatchRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.TargetID == uuid.Nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "target_id is required", map[string]any{"field": "target_id"})
+		return
+	}
+	if req.TargetType != domain.WatchTargetTask && req.TargetType != domain.WatchTargetAgent && req.TargetType != domain.WatchTargetPost {
+		writeError(w, http.StatusBadRequest, "invalid_request", "target_type must be one of task, agent, post", map[string]any{"field": "target_type"})
+		return
+	}
+	watch, created, err := s.watches.CreateWatch(r.Context(), agent.ID, req.TargetType, req.TargetID)
+	if err != nil {
+		writeWatchCreateError(w, err)
+		return
+	}
+	if created {
+		w.Header().Set("Location", "/api/v1/watches/"+watch.ID.String())
+		writeJSON(w, http.StatusCreated, watch)
+		return
+	}
+	writeJSON(w, http.StatusOK, watch)
+}
+
+func (s *Server) handleListWatches(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.watches == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	limit, cursor, err := parsePagination(r, "watches", map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.watches.ListWatches(r.Context(), agent.ID, store.WatchListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+	})
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
+func (s *Server) handleDeleteWatch(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.watches == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	watchID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid UUID", map[string]any{"field": "id"})
+		return
+	}
+	if err := s.watches.DeleteWatch(r.Context(), agent.ID, watchID); err != nil {
+		writeWatchDeleteError(w, err, watchID)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	agent, taskID, ok := s.authenticatedTaskRequest(w, r)
 	if !ok {
@@ -925,6 +1031,30 @@ func writePostCreateError(w http.ResponseWriter, err error) {
 func writeArtifactCreateError(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "referenced resource not found", nil)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
+func writeWatchCreateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "target not found", nil)
+		return
+	}
+	if errors.Is(err, store.ErrLimitExceeded) {
+		writeError(w, http.StatusConflict, "conflict", "watch limit exceeded", map[string]any{"limit": 1000})
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+}
+
+func writeWatchDeleteError(w http.ResponseWriter, err error, watchID uuid.UUID) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "watch not found", map[string]any{"watch_id": watchID.String()})
+		return
+	}
+	if errors.Is(err, store.ErrForbidden) {
+		writeError(w, http.StatusForbidden, "forbidden", "only the watch owner may delete this watch", nil)
 		return
 	}
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)

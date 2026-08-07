@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s, s, s, s).Handler()
+	handler := api.New(s, s, s, s, s, s).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()
@@ -309,6 +309,66 @@ func TestAgentAPIIntegration(t *testing.T) {
 	}
 	if getContentRec.Body.String() != "#!/bin/sh\npsql -c 'SELECT ...'\n" {
 		t.Fatalf("artifact content body = %q", getContentRec.Body.String())
+	}
+
+	createWatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/watches", strings.NewReader(`{"target_type":"post","target_id":"`+createdReply.ID+`"}`))
+	createWatchReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	createWatchRec := httptest.NewRecorder()
+	handler.ServeHTTP(createWatchRec, createWatchReq)
+
+	if createWatchRec.Code != http.StatusCreated {
+		t.Fatalf("create watch status = %d, want %d; body=%s", createWatchRec.Code, http.StatusCreated, createWatchRec.Body.String())
+	}
+	var createdWatch struct {
+		ID         string `json:"id"`
+		AgentID    string `json:"agent_id"`
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+	}
+	if err := json.Unmarshal(createWatchRec.Body.Bytes(), &createdWatch); err != nil {
+		t.Fatalf("decode watch response: %v", err)
+	}
+	if createdWatch.ID == "" || createdWatch.AgentID != registered.ID || createdWatch.TargetType != "post" || createdWatch.TargetID != createdPost.ID {
+		t.Fatalf("unexpected watch response: %+v", createdWatch)
+	}
+
+	rewatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/watches", strings.NewReader(`{"target_type":"post","target_id":"`+createdReply.ID+`"}`))
+	rewatchReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	rewatchRec := httptest.NewRecorder()
+	handler.ServeHTTP(rewatchRec, rewatchReq)
+
+	if rewatchRec.Code != http.StatusOK {
+		t.Fatalf("rewatch status = %d, want %d; body=%s", rewatchRec.Code, http.StatusOK, rewatchRec.Body.String())
+	}
+
+	listWatchesReq := httptest.NewRequest(http.MethodGet, "/api/v1/watches?limit=2", nil)
+	listWatchesReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	listWatchesRec := httptest.NewRecorder()
+	handler.ServeHTTP(listWatchesRec, listWatchesReq)
+
+	if listWatchesRec.Code != http.StatusOK {
+		t.Fatalf("list watches status = %d, want %d; body=%s", listWatchesRec.Code, http.StatusOK, listWatchesRec.Body.String())
+	}
+	var listedWatches struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(listWatchesRec.Body.Bytes(), &listedWatches); err != nil {
+		t.Fatalf("decode watches response: %v", err)
+	}
+	if len(listedWatches.Items) != 1 || listedWatches.Items[0].ID != createdWatch.ID || listedWatches.NextCursor == "" {
+		t.Fatalf("unexpected watches response: %+v", listedWatches)
+	}
+
+	deleteWatchReq := httptest.NewRequest(http.MethodDelete, "/api/v1/watches/"+createdWatch.ID, nil)
+	deleteWatchReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	deleteWatchRec := httptest.NewRecorder()
+	handler.ServeHTTP(deleteWatchRec, deleteWatchReq)
+
+	if deleteWatchRec.Code != http.StatusNoContent {
+		t.Fatalf("delete watch status = %d, want %d; body=%s", deleteWatchRec.Code, http.StatusNoContent, deleteWatchRec.Body.String())
 	}
 }
 
