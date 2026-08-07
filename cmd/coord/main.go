@@ -127,6 +127,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
 	case "task":
 		return runTask(remaining[1:], globals, stdout, stderr, env, client)
+	case "cursor":
+		return runCursor(remaining[1:], globals, stdout, env)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
 	}
@@ -305,7 +307,7 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 		if err != nil {
 			return 2, err
 		}
-		if slot := state.cursor(activeProfileName(rc.Globals, rc.Config), stream); slot != nil {
+		if slot := state.cursor(stateProfileName(rc.Globals, rc.Config, envMap(env)), stream); slot != nil {
 			flags.values.Set("cursor", slot.Cursor)
 		}
 	}
@@ -318,10 +320,75 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 	if err != nil {
 		return 1, err
 	}
-	if err := saveCursor(defaultStatePath(envMap(env)), activeProfileName(rc.Globals, rc.Config), stream, next); err != nil {
+	if err := saveCursor(defaultStatePath(envMap(env)), stateProfileName(rc.Globals, rc.Config, envMap(env)), stream, next); err != nil {
 		return 1, fmt.Errorf("error: could not save cursor: %w", err)
 	}
 	return 0, nil
+}
+
+func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, error) {
+	if len(args) == 0 {
+		return 2, errors.New("error: cursor requires show or reset")
+	}
+	cfg, err := readConfig(g.Config)
+	if err != nil {
+		return 2, fmt.Errorf("error: could not read config: %w", err)
+	}
+	profile := stateProfileName(g, cfg, envMap(env))
+	path := defaultStatePath(envMap(env))
+	switch args[0] {
+	case "show":
+		stream := ""
+		if len(args) > 2 {
+			return 2, errors.New("error: cursor show accepts at most one stream")
+		}
+		if len(args) == 2 {
+			stream = args[1]
+			if !validCursorStream(stream) {
+				return 2, errors.New("error: cursor stream must be feed or inbox")
+			}
+		}
+		state, err := readCursorState(path)
+		if err != nil {
+			return 2, err
+		}
+		cursors := map[string]*cursorSlot{}
+		if stream == "" || stream == "feed" {
+			cursors["feed"] = state.cursor(profile, "feed")
+		}
+		if stream == "" || stream == "inbox" {
+			cursors["inbox"] = state.cursor(profile, "inbox")
+		}
+		return writeLocalJSON(stdout, map[string]any{"profile": profile, "cursors": cursors})
+	case "reset":
+		if len(args) != 2 {
+			return 2, errors.New("error: cursor reset requires STREAM")
+		}
+		stream := args[1]
+		if !validCursorStream(stream) {
+			return 2, errors.New("error: cursor stream must be feed or inbox")
+		}
+		state, err := readCursorState(path)
+		if err != nil {
+			return 2, err
+		}
+		removed := false
+		if state.Cursors[profile] != nil && state.Cursors[profile][stream] != nil {
+			delete(state.Cursors[profile], stream)
+			removed = true
+			if len(state.Cursors[profile]) == 0 {
+				delete(state.Cursors, profile)
+			}
+		}
+		if removed {
+			if err := writeJSONFile(path, state, 0o600); err != nil {
+				return 1, fmt.Errorf("error: could not save cursor state: %w", err)
+			}
+		}
+		return writeLocalJSON(stdout, map[string]any{"profile": profile, "stream": stream, "removed": removed})
+	default:
+		return 2, fmt.Errorf("error: unknown cursor subcommand %q", args[0])
+	}
 }
 
 func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
@@ -1159,6 +1226,36 @@ func activeProfileName(g globals, cfg cliConfig) string {
 		return cfg.DefaultProfile
 	}
 	return "default"
+}
+
+func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
+	if g.Profile != "" {
+		return g.Profile
+	}
+	if cfg.DefaultProfile != "" {
+		return cfg.DefaultProfile
+	}
+	if env["COORD_PROFILE"] != "" {
+		return env["COORD_PROFILE"]
+	}
+	if env["COORD_SERVER_URL"] != "" || env["COORD_TOKEN"] != "" || env["COORD_AGENT_ID"] != "" {
+		return "env"
+	}
+	return "default"
+}
+
+func validCursorStream(stream string) bool {
+	return stream == "feed" || stream == "inbox"
+}
+
+func writeLocalJSON(stdout io.Writer, value any) (int, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return 1, fmt.Errorf("error: could not encode JSON: %w", err)
+	}
+	_, _ = stdout.Write(encoded)
+	_, _ = fmt.Fprintln(stdout)
+	return 0, nil
 }
 
 func writeJSONFile(path string, value any, mode os.FileMode) error {

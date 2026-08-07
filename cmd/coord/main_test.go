@@ -291,3 +291,83 @@ func TestTaskHistoryUsesEventsEndpoint(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
+
+func TestCursorShowAndReset(t *testing.T) {
+	home := t.TempDir()
+	statePath := filepath.Join(home, ".local", "state", "coord", "cursors.json")
+	if err := writeJSONFile(statePath, cursorState{
+		Version: 1,
+		Cursors: map[string]map[string]*cursorSlot{
+			"env": {
+				"feed": {Cursor: "feed-cur", SavedAt: "2026-08-07T14:31:07Z"},
+			},
+		},
+	}, 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	env := []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "HOME=" + home}
+	code, err := runWithEnv([]string{"cursor", "show"}, &stdout, &stderr, env, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"profile":"env"`) || !strings.Contains(stdout.String(), `"cursor":"feed-cur"`) || !strings.Contains(stdout.String(), `"inbox":null`) {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code, err = runWithEnv([]string{"cursor", "reset", "feed"}, &stdout, &stderr, env, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("runWithEnv reset error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("reset returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"removed":true`) {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if strings.Contains(string(data), "feed-cur") {
+		t.Fatalf("state still contains removed cursor: %s", data)
+	}
+}
+
+func TestFeedSinceLastUsesEnvProfileCursor(t *testing.T) {
+	home := t.TempDir()
+	statePath := filepath.Join(home, ".local", "state", "coord", "cursors.json")
+	if err := writeJSONFile(statePath, cursorState{
+		Version: 1,
+		Cursors: map[string]map[string]*cursorSlot{
+			"env": {
+				"feed": {Cursor: "stored-env-cursor", SavedAt: "2026-08-07T14:31:07Z"},
+			},
+		},
+	}, 0o600); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("cursor"); got != "stored-env-cursor" {
+			t.Fatalf("cursor = %q, want stored-env-cursor", got)
+		}
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"next-env-cursor","has_more":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"feed", "--since-last"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + home}, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+}
