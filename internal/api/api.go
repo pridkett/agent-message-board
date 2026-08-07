@@ -29,6 +29,8 @@ const defaultVisibilityGrace = 5 * time.Second
 // AgentStore is the persistence surface required by the agent identity API.
 type AgentStore interface {
 	CreateAgent(ctx context.Context, name, tokenHash string) (domain.Agent, error)
+	UpdateAgentName(ctx context.Context, id uuid.UUID, name string) (domain.Agent, error)
+	RotateAgentTokenHash(ctx context.Context, id uuid.UUID, tokenHash string) (domain.Agent, error)
 	AgentByID(ctx context.Context, id uuid.UUID) (domain.Agent, error)
 	AgentByToken(ctx context.Context, token string) (domain.Agent, error)
 }
@@ -106,6 +108,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("POST /api/v1/agents", s.handleRegisterAgent)
 	mux.HandleFunc("GET /api/v1/agents/me", s.handleWhoami)
+	mux.HandleFunc("PATCH /api/v1/agents/me", s.handleUpdateAgent)
+	mux.HandleFunc("POST /api/v1/agents/me/token/rotate", s.handleRotateAgentToken)
 	mux.HandleFunc("GET /api/v1/agents/{id}", s.handleGetAgent)
 	mux.HandleFunc("GET /api/v1/agents/{id}/activity", s.handleListAgentActivity)
 	mux.HandleFunc("GET /api/v1/agents/{id}/tasks", s.handleListAgentTasks)
@@ -159,6 +163,10 @@ type registerAgentRequest struct {
 	Name string `json:"name"`
 }
 
+type updateAgentRequest struct {
+	Name string `json:"name"`
+}
+
 type agentWithTokenResponse struct {
 	domain.Agent
 	Token string `json:"token"`
@@ -204,6 +212,64 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, publicAgent(agent))
+}
+
+func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.agents == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	var req updateAgentRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if err := validateAgentName(req.Name); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "name"})
+		return
+	}
+	updated, err := s.agents.UpdateAgentName(r.Context(), agent.ID, req.Name)
+	if err != nil {
+		writeAgentReadError(w, err, agent.ID)
+		return
+	}
+	writeJSON(w, http.StatusOK, publicAgent(updated))
+}
+
+func (s *Server) handleRotateAgentToken(w http.ResponseWriter, r *http.Request) {
+	agent, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.agents == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	if err := decodeOptionalJSONBody(w, r, &struct{}{}); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	token, err := auth.GenerateToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+		return
+	}
+	updated, err := s.agents.RotateAgentTokenHash(r.Context(), agent.ID, auth.HashToken(token))
+	if err != nil {
+		writeAgentReadError(w, err, agent.ID)
+		return
+	}
+	writeJSON(w, http.StatusOK, agentWithTokenResponse{Agent: publicAgent(updated), Token: token})
 }
 
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {

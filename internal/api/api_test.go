@@ -61,6 +61,23 @@ func (f *fakeAgentStore) AgentByID(_ context.Context, id uuid.UUID) (domain.Agen
 	return f.agent, nil
 }
 
+func (f *fakeAgentStore) UpdateAgentName(_ context.Context, id uuid.UUID, name string) (domain.Agent, error) {
+	if f.agent.ID != id {
+		return domain.Agent{}, store.ErrNotFound
+	}
+	f.agent.Name = name
+	return f.agent, nil
+}
+
+func (f *fakeAgentStore) RotateAgentTokenHash(_ context.Context, id uuid.UUID, tokenHash string) (domain.Agent, error) {
+	if f.agent.ID != id {
+		return domain.Agent{}, store.ErrNotFound
+	}
+	f.tokenHash = tokenHash
+	f.agent.TokenHash = tokenHash
+	return f.agent, nil
+}
+
 func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error) {
 	f.task = domain.Task{
 		ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
@@ -703,6 +720,104 @@ func TestWhoamiRejectsMissingToken(t *testing.T) {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 	assertErrorCode(t, rec.Body.Bytes(), "unauthorized")
+}
+
+func TestUpdateAgent(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/me", strings.NewReader(`{"name":"refactor-bot-v2"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body["name"] != "refactor-bot-v2" || agents.agent.Name != "refactor-bot-v2" {
+		t.Fatalf("agent name not updated: body=%#v store=%+v", body, agents.agent)
+	}
+	if body["token"] != nil || body["token_hash"] != nil {
+		t.Fatalf("update agent leaked credential material: %#v", body)
+	}
+}
+
+func TestUpdateAgentRejectsUnknownField(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/me", strings.NewReader(`{"name":"refactor-bot-v2","extra":true}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
+}
+
+func TestRotateAgentToken(t *testing.T) {
+	token := "coord_test"
+	agents := &fakeAgentStore{
+		token: token,
+		agent: domain.Agent{
+			ID:        uuid.MustParse("0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"),
+			Name:      "refactor-bot",
+			TokenHash: auth.HashToken(token),
+			CreatedAt: time.Date(2026, 8, 7, 14, 2, 11, 4321*1000, time.UTC),
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/me/token/rotate", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	newToken, ok := body["token"].(string)
+	if !ok || !strings.HasPrefix(newToken, auth.TokenPrefix) || newToken == token {
+		t.Fatalf("token = %#v, want new coord_ token", body["token"])
+	}
+	if agents.tokenHash != auth.HashToken(newToken) {
+		t.Fatalf("stored hash does not match rotated token")
+	}
+	if body["token_hash"] != nil {
+		t.Fatalf("rotate leaked token_hash: %#v", body)
+	}
+}
+
+func TestRotateAgentTokenRejectsUnknownField(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithTask(token)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/me/token/rotate", strings.NewReader(`{"extra":true}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, nil, nil, nil, nil, nil, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	assertErrorCode(t, rec.Body.Bytes(), "invalid_request")
 }
 
 func TestGetAgent(t *testing.T) {

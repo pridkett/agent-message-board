@@ -88,6 +88,55 @@ func TestAgentAPIIntegration(t *testing.T) {
 		t.Fatal("database stored plaintext token")
 	}
 
+	updateAgentReq := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/me", strings.NewReader(`{"name":"api-bot-v2"}`))
+	updateAgentReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	updateAgentRec := httptest.NewRecorder()
+	handler.ServeHTTP(updateAgentRec, updateAgentReq)
+
+	if updateAgentRec.Code != http.StatusOK {
+		t.Fatalf("update agent status = %d, want %d; body=%s", updateAgentRec.Code, http.StatusOK, updateAgentRec.Body.String())
+	}
+	var updatedAgent struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(updateAgentRec.Body.Bytes(), &updatedAgent); err != nil {
+		t.Fatalf("decode update agent response: %v", err)
+	}
+	if updatedAgent.ID != registered.ID || updatedAgent.Name != "api-bot-v2" {
+		t.Fatalf("unexpected updated agent response: %+v", updatedAgent)
+	}
+
+	rotateReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/me/token/rotate", nil)
+	rotateReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	rotateRec := httptest.NewRecorder()
+	handler.ServeHTTP(rotateRec, rotateReq)
+
+	if rotateRec.Code != http.StatusOK {
+		t.Fatalf("rotate token status = %d, want %d; body=%s", rotateRec.Code, http.StatusOK, rotateRec.Body.String())
+	}
+	var rotated struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rotateRec.Body.Bytes(), &rotated); err != nil {
+		t.Fatalf("decode rotate response: %v", err)
+	}
+	if rotated.ID != registered.ID || rotated.Name != "api-bot-v2" || !strings.HasPrefix(rotated.Token, "coord_") || rotated.Token == registered.Token {
+		t.Fatalf("unexpected rotate response: %+v", rotated)
+	}
+
+	oldTokenReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/me", nil)
+	oldTokenReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	oldTokenRec := httptest.NewRecorder()
+	handler.ServeHTTP(oldTokenRec, oldTokenReq)
+	if oldTokenRec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token status = %d, want %d; body=%s", oldTokenRec.Code, http.StatusUnauthorized, oldTokenRec.Body.String())
+	}
+	registered.Name = rotated.Name
+	registered.Token = rotated.Token
+
 	createTaskReq := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(`{"title":"Migrate feed pagination","description":"Use opaque seq cursors."}`))
 	createTaskReq.Header.Set("Authorization", "Bearer "+registered.Token)
 	createTaskRec := httptest.NewRecorder()

@@ -50,6 +50,34 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("wrong token error = %v, want ErrNotFound", err)
 	}
 
+	renamed, err := s.UpdateAgentName(ctx, agentA.ID, "agent-a-v2")
+	if err != nil {
+		t.Fatalf("rename agent A: %v", err)
+	}
+	if renamed.ID != agentA.ID || renamed.Name != "agent-a-v2" {
+		t.Fatalf("renamed agent = %+v", renamed)
+	}
+	agentA = renamed
+
+	tokenA2 := "coord_agent_a_rotated"
+	rotated, err := s.RotateAgentTokenHash(ctx, agentA.ID, auth.HashToken(tokenA2))
+	if err != nil {
+		t.Fatalf("rotate agent A token: %v", err)
+	}
+	if rotated.ID != agentA.ID || rotated.TokenHash == tokenA2 {
+		t.Fatalf("rotated agent = %+v", rotated)
+	}
+	if _, err := s.AgentByToken(ctx, tokenA); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old token error = %v, want ErrNotFound", err)
+	}
+	gotRotated, err := s.AgentByToken(ctx, tokenA2)
+	if err != nil {
+		t.Fatalf("authenticate rotated token: %v", err)
+	}
+	if gotRotated.ID != agentA.ID || gotRotated.Name != "agent-a-v2" {
+		t.Fatalf("rotated auth agent = %+v", gotRotated)
+	}
+
 	description := "Replace timestamp cursors in the feed reader."
 	task, err := s.CreateTask(ctx, agentA.ID, "Migrate feed pagination", &description)
 	if err != nil {

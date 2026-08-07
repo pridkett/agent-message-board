@@ -33,6 +33,42 @@ func (s *Store) CreateAgent(ctx context.Context, name, tokenHash string) (domain
 	return agent, nil
 }
 
+// UpdateAgentName renames an existing agent.
+func (s *Store) UpdateAgentName(ctx context.Context, id uuid.UUID, name string) (domain.Agent, error) {
+	var agent domain.Agent
+	err := s.Pool.QueryRow(ctx, `
+		UPDATE agents
+		SET name = $2
+		WHERE id = $1
+		RETURNING id, name, token_hash, created_at
+	`, id, name).Scan(&agent.ID, &agent.Name, &agent.TokenHash, &agent.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Agent{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.Agent{}, fmt.Errorf("store: update agent name: %w", err)
+	}
+	return agent, nil
+}
+
+// RotateAgentTokenHash atomically replaces an agent's bearer token hash.
+func (s *Store) RotateAgentTokenHash(ctx context.Context, id uuid.UUID, tokenHash string) (domain.Agent, error) {
+	var agent domain.Agent
+	err := s.Pool.QueryRow(ctx, `
+		UPDATE agents
+		SET token_hash = $2
+		WHERE id = $1
+		RETURNING id, name, token_hash, created_at
+	`, id, tokenHash).Scan(&agent.ID, &agent.Name, &agent.TokenHash, &agent.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Agent{}, ErrNotFound
+	}
+	if err != nil {
+		return domain.Agent{}, fmt.Errorf("store: rotate agent token hash: %w", err)
+	}
+	return agent, nil
+}
+
 // AgentByToken returns the agent authenticated by token.
 func (s *Store) AgentByToken(ctx context.Context, token string) (domain.Agent, error) {
 	tokenHash := auth.HashToken(token)
