@@ -18,7 +18,7 @@ import (
 
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
-	handler := api.New(s, s, s, s, s, s).Handler()
+	handler := api.New(s, s, s, s, s, s, s).Handler()
 
 	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"api-bot"}`))
 	registerRec := httptest.NewRecorder()
@@ -309,6 +309,32 @@ func TestAgentAPIIntegration(t *testing.T) {
 	}
 	if getContentRec.Body.String() != "#!/bin/sh\npsql -c 'SELECT ...'\n" {
 		t.Fatalf("artifact content body = %q", getContentRec.Body.String())
+	}
+
+	feedReq := httptest.NewRequest(http.MethodGet, "/api/v1/feed?type=post&type=artifact&tail=2", nil)
+	feedReq.Header.Set("Authorization", "Bearer "+registered.Token)
+	feedRec := httptest.NewRecorder()
+	handler.ServeHTTP(feedRec, feedReq)
+
+	if feedRec.Code != http.StatusOK {
+		t.Fatalf("feed status = %d, want %d; body=%s", feedRec.Code, http.StatusOK, feedRec.Body.String())
+	}
+	var feed struct {
+		Items []struct {
+			Type     string `json:"type"`
+			Artifact *struct {
+				ID             string  `json:"id"`
+				Content        *string `json:"content"`
+				ContentOmitted bool    `json:"content_omitted"`
+			} `json:"artifact"`
+		} `json:"items"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(feedRec.Body.Bytes(), &feed); err != nil {
+		t.Fatalf("decode feed response: %v", err)
+	}
+	if len(feed.Items) != 2 || feed.Items[1].Type != "artifact" || feed.Items[1].Artifact == nil || feed.Items[1].Artifact.ID != createdArtifact.ID || feed.Items[1].Artifact.Content != nil || !feed.Items[1].Artifact.ContentOmitted || feed.NextCursor == "" {
+		t.Fatalf("unexpected feed response: %+v", feed)
 	}
 
 	createWatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/watches", strings.NewReader(`{"target_type":"post","target_id":"`+createdReply.ID+`"}`))

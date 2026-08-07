@@ -289,6 +289,34 @@ func TestAgentStoreIntegration(t *testing.T) {
 		t.Fatalf("post artifacts page = %+v", postArtifactsPage)
 	}
 
+	feedPage, err := s.ListFeed(ctx, store.FeedListOptions{
+		Limit:  10,
+		Cursor: store.Cursor{Stream: "feed"},
+		Grace:  0,
+		Types:  []store.FeedItemType{store.FeedItemPost, store.FeedItemArtifact},
+	})
+	if err != nil {
+		t.Fatalf("list feed: %v", err)
+	}
+	if len(feedPage.Items) != 6 || feedPage.Items[0].Type != store.FeedItemPost || feedPage.Items[4].Type != store.FeedItemArtifact || feedPage.Items[5].Type != store.FeedItemArtifact {
+		t.Fatalf("feed page = %+v", feedPage)
+	}
+	if feedPage.NextCursor.Seq == 0 {
+		t.Fatalf("next feed cursor not advanced: %+v", feedPage.NextCursor)
+	}
+	tailPage, err := s.ListFeed(ctx, store.FeedListOptions{
+		Limit:  1,
+		Cursor: store.Cursor{Stream: "feed"},
+		Grace:  0,
+		Tail:   1,
+	})
+	if err != nil {
+		t.Fatalf("tail feed: %v", err)
+	}
+	if len(tailPage.Items) != 1 || tailPage.Items[0].Type != store.FeedItemArtifact || tailPage.Items[0].Artifact == nil || tailPage.Items[0].Artifact.ID != urlArtifact.ID {
+		t.Fatalf("tail page = %+v", tailPage)
+	}
+
 	taskWatch, created, err := s.CreateWatch(ctx, agentA.ID, domain.WatchTargetTask, task.ID)
 	if err != nil {
 		t.Fatalf("create task watch: %v", err)

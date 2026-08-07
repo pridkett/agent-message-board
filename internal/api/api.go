@@ -70,6 +70,11 @@ type WatchStore interface {
 	DeleteWatch(ctx context.Context, agentID, watchID uuid.UUID) error
 }
 
+// FeedStore is the persistence surface required by feed endpoints.
+type FeedStore interface {
+	ListFeed(ctx context.Context, opts store.FeedListOptions) (store.FeedPage, error)
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -82,12 +87,13 @@ type Server struct {
 	posts     PostStore
 	artifacts ArtifactStore
 	watches   WatchStore
+	feed      FeedStore
 	ready     ReadyChecker
 }
 
 // New constructs an API server.
-func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, ready ReadyChecker) *Server {
-	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, ready: ready}
+func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, feed FeedStore, ready ReadyChecker) *Server {
+	return &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, ready: ready}
 }
 
 // Handler returns the HTTP routing tree.
@@ -120,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/watches", s.handleCreateWatch)
 	mux.HandleFunc("GET /api/v1/watches", s.handleListWatches)
 	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
+	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
 	return mux
 }
 
@@ -243,6 +250,14 @@ type artifactResponse struct {
 	OriginPostID     *uuid.UUID          `json:"origin_post_id"`
 	Metadata         json.RawMessage     `json:"metadata"`
 	CreatedAt        time.Time           `json:"created_at"`
+}
+
+type feedItemResponse struct {
+	Type      store.FeedItemType `json:"type"`
+	Post      *domain.Post       `json:"post,omitempty"`
+	Task      *domain.Task       `json:"task,omitempty"`
+	TaskEvent *domain.TaskEvent  `json:"task_event,omitempty"`
+	Artifact  *artifactResponse  `json:"artifact,omitempty"`
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -829,6 +844,30 @@ func (s *Server) handleDeleteWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListFeed(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	if s.feed == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "database unavailable", map[string]any{
+			"retry_after_seconds": 5,
+		})
+		return
+	}
+	opts, err := parseFeedListOptions(r)
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.feed.ListFeed(r.Context(), opts)
+	if err != nil {
+		writeStoreReadError(w, err)
+		return
+	}
+	writeFeedPage(w, page)
 }
 
 func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
@@ -1526,6 +1565,76 @@ func parseArtifactListOptions(r *http.Request) (store.ArtifactListOptions, error
 	}, nil
 }
 
+func parseFeedListOptions(r *http.Request) (store.FeedListOptions, error) {
+	values := r.URL.Query()
+	for key := range values {
+		if key != "limit" && key != "cursor" && key != "type" && key != "tail" {
+			return store.FeedListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
+		}
+	}
+
+	limit := 50
+	if limitValues := values["limit"]; len(limitValues) > 0 {
+		if len(limitValues) > 1 {
+			return store.FeedListOptions{}, requestOptionError{Message: "limit may appear only once", Field: "limit"}
+		}
+		parsedLimit, err := strconv.Atoi(limitValues[0])
+		if err != nil || parsedLimit < 1 {
+			return store.FeedListOptions{}, requestOptionError{Message: "limit must be an integer greater than zero", Field: "limit"}
+		}
+		limit = parsedLimit
+		if limit > 200 {
+			limit = 200
+		}
+	}
+
+	cursorValue := ""
+	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
+		if len(cursorValues) > 1 {
+			return store.FeedListOptions{}, requestOptionError{Message: "cursor may appear only once", Field: "cursor"}
+		}
+		cursorValue = cursorValues[0]
+	}
+	var tail int
+	if tailValues := values["tail"]; len(tailValues) > 0 {
+		if len(tailValues) > 1 {
+			return store.FeedListOptions{}, requestOptionError{Message: "tail may appear only once", Field: "tail"}
+		}
+		if cursorValue != "" {
+			return store.FeedListOptions{}, requestOptionError{Message: "tail and cursor are mutually exclusive", Field: "tail"}
+		}
+		parsedTail, err := strconv.Atoi(tailValues[0])
+		if err != nil || parsedTail < 1 {
+			return store.FeedListOptions{}, requestOptionError{Message: "tail must be an integer greater than zero", Field: "tail"}
+		}
+		tail = parsedTail
+		if tail > 200 {
+			tail = 200
+		}
+		limit = tail
+	}
+	cursor, err := store.DecodeCursor("feed", cursorValue)
+	if err != nil {
+		return store.FeedListOptions{}, requestOptionError{Code: "invalid_cursor", Message: "invalid cursor", Field: "cursor"}
+	}
+
+	types := []store.FeedItemType{}
+	for _, value := range values["type"] {
+		typ := store.FeedItemType(value)
+		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact {
+			return store.FeedListOptions{}, requestOptionError{Message: "invalid type filter", Field: "type"}
+		}
+		types = append(types, typ)
+	}
+	return store.FeedListOptions{
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  defaultVisibilityGrace,
+		Types:  types,
+		Tail:   tail,
+	}, nil
+}
+
 func parsePagination(r *http.Request, stream string, allowed map[string]bool) (int, store.Cursor, error) {
 	values := r.URL.Query()
 	for key := range values {
@@ -1585,6 +1694,28 @@ func writeArtifactPage(w http.ResponseWriter, page store.ArtifactPage) {
 		items = append(items, artifactToResponse(artifact, true))
 	}
 	writePage(w, items, page.NextCursor, page.HasMore)
+}
+
+func writeFeedPage(w http.ResponseWriter, page store.FeedPage) {
+	items := make([]feedItemResponse, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, feedItemToResponse(item))
+	}
+	writePage(w, items, page.NextCursor, page.HasMore)
+}
+
+func feedItemToResponse(item store.FeedItem) feedItemResponse {
+	response := feedItemResponse{
+		Type:      item.Type,
+		Post:      item.Post,
+		Task:      item.Task,
+		TaskEvent: item.TaskEvent,
+	}
+	if item.Artifact != nil {
+		artifact := artifactToResponse(*item.Artifact, true)
+		response.Artifact = &artifact
+	}
+	return response
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
