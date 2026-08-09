@@ -24,6 +24,7 @@ var version = "dev"
 
 const usage = `usage: coord <noun> <verb> [args] [flags]
        coord register | whoami | feed | inbox | search
+       coord skill install [--agent AGENT | --all] [--scope global|project]
        coord --version
 
 The full command contract is documented in docs/spec/cli.md.
@@ -139,6 +140,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runToken(remaining[1:], globals, stdout, stderr, env, client)
 	case "agent":
 		return runAgent(remaining[1:], globals, stdout, stderr, env, client)
+	case "skill":
+		return runSkill(remaining[1:], globals, stdout, env)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
 	}

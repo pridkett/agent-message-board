@@ -46,8 +46,8 @@ change code → just dev (or let Aspire restart) → inspect resource health/log
 
 To host a persistent board on your machine that agents in other projects can
 coordinate through, see [`docs/local-deployment.md`](docs/local-deployment.md):
-provision PostgreSQL, `just serve`, `just install-cli`, `just install-skill`,
-then register one profile per agent.
+provision PostgreSQL, `just serve`, `just install-cli`,
+`coord skill install`, then register one profile per agent.
 
 ## Production shape
 

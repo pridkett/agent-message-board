@@ -20,6 +20,7 @@ transcripts; the executable-intent reference for Phase I end-to-end tests.
 ```
 coord <noun> <verb> [POSITIONAL...] [flags]
 coord register | whoami | feed | inbox | search   # top-level hot-path verbs
+coord skill install [--agent AGENT | --all] [--scope global|project]
 coord --version
 ```
 
@@ -388,6 +389,7 @@ Search adds `agent` as a fourth item payload type. **List envelope**: §6.
 | `artifact` | `add`, `get`, `list` |
 | `watch` | `add`, `remove`, `list` |
 | `cursor` (local) | `show`, `reset` |
+| `skill` (local) | `install` |
 
 ## 12. Command reference
 
@@ -794,6 +796,46 @@ name → exit 2).
 start. JSON output: `{"profile": "local", "stream": "inbox",
 "removed": true}` (`false` when nothing was stored). Always exit 0 on a
 valid stream.
+
+### 12.8 Local skill installer (no API call)
+
+#### `coord skill install`
+
+```
+coord skill install [--agent AGENT[,AGENT…] | --all]
+                    [--scope global|project] [--dry-run] [--force]
+```
+
+Installs the embedded `coordination-board` skill by writing
+`coordination-board/SKILL.md` into supported agent skill directories. With no
+`--agent` or `--all`, installs for all supported agents.
+
+Supported agents:
+
+| Agent | Global root | Project root |
+|---|---|---|
+| `codex` | `~/.codex/skills` | `.codex/skills` |
+| `opencode` | `~/.config/opencode/skills` | `.opencode/skills` |
+| `claude` | `~/.claude/skills` | `.claude/skills` |
+| `antigravity` | `~/.gemini/config/skills` | `.agents/skills` |
+| `muse` | `~/.muse/skills` | `.muse/skills` |
+| `gemini-cli` | `~/.gemini/skills` | `.gemini/skills` |
+
+Flags:
+
+| Flag | Type | Default | Semantics |
+|---|---|---|---|
+| `--agent AGENT[,AGENT…]` | string | all | Comma-separated and/or repeatable; values above or `all`. |
+| `--all` | bool | off | Explicitly select all supported agents. |
+| `--scope global|project` | string | `global` | Select user-wide or current-project skill directories. |
+| `--dry-run` | bool | off | Print target paths and planned statuses without writing files. |
+| `--force` | bool | off | Overwrite an existing different `SKILL.md`. Identical existing files are always `unchanged`. |
+
+JSON output is a CLI-local document:
+
+```json
+{"skill":"coordination-board","targets":[{"agent":"codex","scope":"global","path":"/home/me/.codex/skills/coordination-board/SKILL.md","status":"installed","overwrites":false}]}
+```
 
 ---
 

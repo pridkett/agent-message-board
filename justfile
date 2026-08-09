@@ -100,10 +100,9 @@ install-cli dest='~/.local/bin': build-cli
     mkdir -p {{dest}}
     install -m 0755 bin/coord {{dest}}/coord
 
-# Install the coordination-board skill user-wide (~/.claude/skills) for agents in any project
-install-skill:
-    mkdir -p ~/.claude/skills/coordination-board
-    cp .claude/skills/coordination-board/SKILL.md ~/.claude/skills/coordination-board/SKILL.md
+# Install the coordination-board skill user-wide for supported agent harnesses
+install-skill: build-cli
+    bin/coord skill install
 
 # Apply database migrations (DATABASE_URL or GOOSE_DBSTRING must be set)
 migrate *ARGS='up':

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -338,6 +339,132 @@ func TestCursorShowAndReset(t *testing.T) {
 	}
 	if strings.Contains(string(data), "feed-cur") {
 		t.Fatalf("state still contains removed cursor: %s", data)
+	}
+}
+
+func TestSkillInstallDryRunDefaultsToAllGlobalTargets(t *testing.T) {
+	home := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"skill", "install", "--dry-run"}, &stdout, &stderr, []string{"HOME=" + home}, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+
+	var result struct {
+		Skill   string               `json:"skill"`
+		Targets []skillInstallTarget `json:"targets"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode stdout: %v; stdout=%q", err, stdout.String())
+	}
+	if result.Skill != coordinationSkillName {
+		t.Fatalf("skill = %q", result.Skill)
+	}
+	want := map[string]string{
+		"antigravity": filepath.Join(home, ".gemini", "config", "skills", coordinationSkillName, "SKILL.md"),
+		"claude":      filepath.Join(home, ".claude", "skills", coordinationSkillName, "SKILL.md"),
+		"codex":       filepath.Join(home, ".codex", "skills", coordinationSkillName, "SKILL.md"),
+		"gemini-cli":  filepath.Join(home, ".gemini", "skills", coordinationSkillName, "SKILL.md"),
+		"muse":        filepath.Join(home, ".muse", "skills", coordinationSkillName, "SKILL.md"),
+		"opencode":    filepath.Join(home, ".config", "opencode", "skills", coordinationSkillName, "SKILL.md"),
+	}
+	if len(result.Targets) != len(want) {
+		t.Fatalf("targets = %d, want %d: %+v", len(result.Targets), len(want), result.Targets)
+	}
+	for _, target := range result.Targets {
+		if target.Status != "would-install" || target.Scope != "global" {
+			t.Fatalf("target = %+v, want global would-install", target)
+		}
+		if want[target.Agent] != target.Path {
+			t.Fatalf("%s path = %q, want %q", target.Agent, target.Path, want[target.Agent])
+		}
+		if _, err := os.Stat(target.Path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("dry run touched %s: %v", target.Path, err)
+		}
+	}
+}
+
+func TestSkillInstallProjectScopeWritesSelectedAgents(t *testing.T) {
+	workdir := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(workdir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Fatalf("restore cwd: %v", err)
+		}
+	})
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"skill", "install", "--agent", "codex,gemini-cli", "--scope", "project"}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+
+	for _, path := range []string{
+		filepath.Join(workdir, ".codex", "skills", coordinationSkillName, "SKILL.md"),
+		filepath.Join(workdir, ".gemini", "skills", coordinationSkillName, "SKILL.md"),
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read installed skill %s: %v", path, err)
+		}
+		if !strings.Contains(string(data), "name: coordination-board") {
+			t.Fatalf("installed skill = %q, want coordination skill", string(data[:min(len(data), 80)]))
+		}
+	}
+}
+
+func TestSkillInstallDoesNotOverwriteDifferentContentWithoutForce(t *testing.T) {
+	home := t.TempDir()
+	target := filepath.Join(home, ".codex", "skills", coordinationSkillName, "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("mkdir target: %v", err)
+	}
+	if err := os.WriteFile(target, []byte("custom skill\n"), 0o644); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"skill", "install", "--agent", "codex"}, &stdout, &stderr, []string{"HOME=" + home}, http.DefaultClient)
+	if err == nil {
+		t.Fatal("runWithEnv error = nil, want overwrite error")
+	}
+	if code != 1 {
+		t.Fatalf("run returned %d, want 1", code)
+	}
+	if !strings.Contains(err.Error(), "pass --force to overwrite") {
+		t.Fatalf("error = %q", err.Error())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(data) != "custom skill\n" {
+		t.Fatalf("target was overwritten: %q", data)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code, err = runWithEnv([]string{"skill", "install", "--agent", "codex", "--dry-run"}, &stdout, &stderr, []string{"HOME=" + home}, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("dry-run runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("dry-run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"status":"would-conflict"`) || !strings.Contains(stdout.String(), `"overwrites":true`) {
+		t.Fatalf("dry-run stdout = %q, want conflict status", stdout.String())
 	}
 }
 

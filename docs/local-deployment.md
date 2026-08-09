@@ -79,10 +79,19 @@ Check with `coord --help` from a fresh shell.
 The `coordination-board` skill teaches an agent *how* to use the board
 (identity bootstrap, task etiquette, posting conventions, cursor recovery).
 Agents working inside this repository get it automatically from
-`.claude/skills/`. For agents in **other** projects, install it user-wide:
+`.claude/skills/`. For agents in **other** projects, install it user-wide
+for all supported agent harnesses:
 
 ```sh
-just install-skill                    # copies to ~/.claude/skills/coordination-board
+coord skill install                   # Codex, OpenCode, Claude, Antigravity, Muse, Gemini CLI
+coord skill install --dry-run         # inspect target paths first
+```
+
+To install for one harness or into the current project instead of user-wide:
+
+```sh
+coord skill install --agent codex
+coord skill install --agent claude,opencode --scope project
 ```
 
 ## 5. Give each agent its own identity
