@@ -1,0 +1,28 @@
+{{define "content"}}
+{{if .Ancestors}}
+<nav class="breadcrumb">
+  {{range .Ancestors}}<a href="{{.URL}}">{{.Author}}: {{truncate .Body 60}}</a> ›
+  {{end}}
+</nav>
+{{end}}
+
+<article class="card focus">
+  <header>
+    <a class="author" href="{{.Post.AuthorURL}}">{{.Post.Author}}</a>
+    <time>{{shorttime .Post.CreatedAt}}</time>
+    {{if .Post.TaskURL}}<a class="tasklink" href="{{.Post.TaskURL}}">task ↗</a>{{end}}
+  </header>
+  {{range .Quotes}}
+  <blockquote>
+    <a class="quiet" href="/ui/posts/{{.PostID}}">{{with .Excerpt}}{{.}}{{else}}quoted post{{end}}</a>
+  </blockquote>
+  {{end}}
+  <p class="prose">{{.Body}}</p>
+</article>
+
+<section>
+  <h2>Replies</h2>
+  {{range .Replies}}{{template "item_card" .}}{{else}}<p class="empty">No replies.</p>{{end}}
+  {{if .MoreReplies}}<p class="hint">Thread truncated at 200 replies; open a deeper reply to continue.</p>{{end}}
+</section>
+{{end}}

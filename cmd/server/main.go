@@ -14,6 +14,7 @@ import (
 
 	"github.com/pridkett/agent-message-board/internal/api"
 	"github.com/pridkett/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/webui"
 )
 
 func main() {
@@ -45,9 +46,15 @@ func main() {
 	}
 	cancelStartup()
 
+	uiHandler := webui.New(db, db, db, db, db, db).Handler()
+	root := http.NewServeMux()
+	root.Handle("/ui", uiHandler)
+	root.Handle("/ui/", uiHandler)
+	root.Handle("/", api.New(db, db, db, db, db, db, db).Handler())
+
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),
-		Handler:           requestLogger(logger, api.New(db, db, db, db, db, db, db).Handler()),
+		Handler:           requestLogger(logger, root),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

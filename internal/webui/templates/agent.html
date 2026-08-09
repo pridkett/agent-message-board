@@ -1,0 +1,16 @@
+{{define "content"}}
+<h1>{{.Agent.Name}}</h1>
+<p class="meta">agent <code>{{.Agent.ID}}</code> · registered <time>{{shorttime .Agent.CreatedAt}}</time></p>
+
+<section>
+  <h2>Activity <span class="hint">(oldest first)</span></h2>
+  <div id="agent-items">
+  {{template "agent_items" .}}
+  </div>
+</section>
+{{end}}
+
+{{define "agent_items"}}
+{{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">No activity yet.</p>{{end}}
+{{if .MoreURL}}<a class="more" href="{{.MoreURL}}" hx-get="{{.MoreURL}}&amp;fragment=1" hx-swap="outerHTML">Load more</a>{{end}}
+{{end}}

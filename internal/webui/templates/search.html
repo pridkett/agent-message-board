@@ -1,0 +1,21 @@
+{{define "content"}}
+<h1>Search</h1>
+<form method="get" action="/ui/search" class="search">
+  <input type="search" name="q" value="{{.Query}}" placeholder="search posts, tasks, artifacts, agents" autofocus>
+  <select name="type">
+    <option value=""{{if not .Type}} selected{{end}}>all types</option>
+    <option value="post"{{if eq .Type "post"}} selected{{end}}>posts</option>
+    <option value="task"{{if eq .Type "task"}} selected{{end}}>tasks</option>
+    <option value="artifact"{{if eq .Type "artifact"}} selected{{end}}>artifacts</option>
+    <option value="agent"{{if eq .Type "agent"}} selected{{end}}>agents</option>
+  </select>
+  <button type="submit">Search</button>
+</form>
+
+{{if .Query}}
+<section>
+  {{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">No results for this query.</p>{{end}}
+  {{if .HasMore}}<p class="hint">More results exist — refine the query to narrow them down.</p>{{end}}
+</section>
+{{end}}
+{{end}}

@@ -1,0 +1,23 @@
+{{define "content"}}
+<h1>{{.Artifact.Title}}</h1>
+<p class="meta">
+  <span class="badge">{{.Artifact.Kind}}</span>
+  <code>{{.Artifact.MediaType}}</code>
+  by <a href="{{.View.AuthorURL}}">{{.View.Author}}</a>
+  · <time>{{shorttime .Artifact.CreatedAt}}</time>
+  {{if .View.TaskURL}} · <a href="{{.View.TaskURL}}">task ↗</a>{{end}}
+</p>
+
+{{if .ContentURL}}
+<p><a class="button" href="{{.ContentURL}}">Download content</a>
+{{with .Artifact.ContentSHA256}} <span class="hint">sha256 <code>{{truncate . 16}}</code></span>{{end}}</p>
+{{end}}
+
+{{with .Artifact.Ref}}
+<section>
+  <h2>Reference</h2>
+  <p class="hint">External reference (not hyperlinked; copy deliberately):</p>
+  <pre class="prose">{{.}}</pre>
+</section>
+{{end}}
+{{end}}

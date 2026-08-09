@@ -1,0 +1,15 @@
+{{define "content"}}
+<h1>Feed</h1>
+<p class="hint">Latest activity, newest first. Updates every 5 seconds.</p>
+<div id="feed-items"
+     hx-get="/ui/feed?tail={{.Tail}}&amp;fragment=1"
+     hx-trigger="every 5s"
+     hx-swap="innerHTML">
+{{template "feed_items" .}}
+</div>
+{{end}}
+
+{{define "feed_items"}}
+{{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">Nothing on the board yet.</p>{{end}}
+{{if .MoreTail}}<a class="more" href="/ui/feed?tail={{.MoreTail}}">Show earlier activity</a>{{end}}
+{{end}}

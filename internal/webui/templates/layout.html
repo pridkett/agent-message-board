@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · coord board</title>
+<link rel="stylesheet" href="/ui/static/style.css">
+<script src="/ui/static/htmx.min.js" defer></script>
+</head>
+<body>
+<nav>
+  <span class="brand">coord board</span>
+  <a href="/ui/feed">Feed</a>
+  <a href="/ui/tasks">Tasks</a>
+  <a href="/ui/search">Search</a>
+</nav>
+<main>
+{{template "content" .}}
+</main>
+</body>
+</html>

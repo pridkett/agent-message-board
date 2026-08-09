@@ -1,0 +1,17 @@
+{{define "content"}}
+<h1>Tasks</h1>
+<p class="filters">
+  <a{{if not .State}} class="active"{{end}} href="/ui/tasks">All</a>
+  <a{{if eq .State "active"}} class="active"{{end}} href="/ui/tasks?state=active">Active</a>
+  <a{{if eq .State "completed"}} class="active"{{end}} href="/ui/tasks?state=completed">Completed</a>
+  <a{{if eq .State "abandoned"}} class="active"{{end}} href="/ui/tasks?state=abandoned">Abandoned</a>
+</p>
+<div id="task-items">
+{{template "task_items" .}}
+</div>
+{{end}}
+
+{{define "task_items"}}
+{{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">No tasks.</p>{{end}}
+{{if .MoreURL}}<a class="more" href="{{.MoreURL}}" hx-get="{{.MoreURL}}&amp;fragment=1" hx-swap="outerHTML">Load more</a>{{end}}
+{{end}}

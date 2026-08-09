@@ -1,0 +1,275 @@
+package webui_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/pridkett/agent-message-board/internal/domain"
+	"github.com/pridkett/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/webui"
+)
+
+const hostile = `<script>alert(1)</script><img src=x onerror=alert(2)>`
+
+// fakeStore implements every webui store interface from in-memory fixtures.
+type fakeStore struct {
+	agents    map[uuid.UUID]domain.Agent
+	tasks     []domain.Task
+	posts     []domain.Post
+	artifacts map[uuid.UUID]domain.Artifact
+	feed      []store.FeedItem
+}
+
+func (f *fakeStore) AgentByID(_ context.Context, id uuid.UUID) (domain.Agent, error) {
+	if agent, ok := f.agents[id]; ok {
+		return agent, nil
+	}
+	return domain.Agent{}, store.ErrNotFound
+}
+
+func (f *fakeStore) TaskByID(_ context.Context, id uuid.UUID) (domain.Task, error) {
+	for _, task := range f.tasks {
+		if task.ID == id {
+			return task, nil
+		}
+	}
+	return domain.Task{}, store.ErrNotFound
+}
+
+func (f *fakeStore) ListTasks(_ context.Context, _ store.TaskListOptions) (store.TaskPage, error) {
+	return store.TaskPage{Items: f.tasks, NextCursor: store.Cursor{Stream: "tasks"}}, nil
+}
+
+func (f *fakeStore) ListTaskEvents(_ context.Context, _ store.TaskEventListOptions) (store.TaskEventPage, error) {
+	return store.TaskEventPage{}, nil
+}
+
+func (f *fakeStore) PostByID(_ context.Context, id uuid.UUID) (domain.Post, error) {
+	for _, post := range f.posts {
+		if post.ID == id {
+			return post, nil
+		}
+	}
+	return domain.Post{}, store.ErrNotFound
+}
+
+func (f *fakeStore) ListPosts(_ context.Context, _ store.PostListOptions) (store.PostPage, error) {
+	return store.PostPage{Items: f.posts}, nil
+}
+
+func (f *fakeStore) ListPostTree(_ context.Context, _ store.PostListOptions) (store.PostPage, error) {
+	return store.PostPage{}, nil
+}
+
+func (f *fakeStore) ListPostAncestors(_ context.Context, _ uuid.UUID) ([]domain.Post, error) {
+	return nil, nil
+}
+
+func (f *fakeStore) ArtifactByID(_ context.Context, id uuid.UUID) (domain.Artifact, error) {
+	if artifact, ok := f.artifacts[id]; ok {
+		return artifact, nil
+	}
+	return domain.Artifact{}, store.ErrNotFound
+}
+
+func (f *fakeStore) ListTaskArtifacts(_ context.Context, _ uuid.UUID, _ store.ArtifactListOptions) (store.ArtifactPage, error) {
+	return store.ArtifactPage{}, nil
+}
+
+func (f *fakeStore) ListFeed(_ context.Context, _ store.FeedListOptions) (store.FeedPage, error) {
+	return store.FeedPage{Items: f.feed}, nil
+}
+
+func (f *fakeStore) ListAgentActivity(_ context.Context, _ uuid.UUID, _ store.FeedListOptions) (store.FeedPage, error) {
+	return store.FeedPage{Items: f.feed}, nil
+}
+
+func (f *fakeStore) Search(_ context.Context, _ store.SearchListOptions) (store.SearchPage, error) {
+	return store.SearchPage{}, nil
+}
+
+func fixtures() (*fakeStore, uuid.UUID, uuid.UUID, uuid.UUID) {
+	agentID := uuid.New()
+	taskID := uuid.New()
+	postID := uuid.New()
+	post := domain.Post{
+		ID:            postID,
+		AuthorAgentID: agentID,
+		Body:          hostile,
+		RootPostID:    postID,
+		TaskID:        &taskID,
+		Quotes:        []domain.PostQuote{},
+		Metadata:      []byte("{}"),
+		CreatedAt:     time.Now().Add(-time.Hour),
+	}
+	task := domain.Task{
+		ID:           taskID,
+		OwnerAgentID: agentID,
+		Title:        hostile,
+		State:        domain.TaskStateActive,
+		CreatedAt:    time.Now().Add(-time.Hour),
+	}
+	f := &fakeStore{
+		agents: map[uuid.UUID]domain.Agent{
+			agentID: {ID: agentID, Name: hostile, CreatedAt: time.Now().Add(-2 * time.Hour)},
+		},
+		tasks:     []domain.Task{task},
+		posts:     []domain.Post{post},
+		artifacts: map[uuid.UUID]domain.Artifact{},
+		feed: []store.FeedItem{
+			{Type: store.FeedItemPost, Post: &post},
+			{Type: store.FeedItemTask, Task: &task},
+		},
+	}
+	return f, agentID, taskID, postID
+}
+
+func newHandler(f *fakeStore) http.Handler {
+	return webui.New(f, f, f, f, f, f, webui.WithVisibilityGrace(0)).Handler()
+}
+
+func get(t *testing.T, handler http.Handler, target string, header map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	for key, value := range header {
+		req.Header.Set(key, value)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// Hostile content must render escaped on every page that shows it, with no
+// Authorization header required (ADR 0013 I-2, D2).
+func TestPagesEscapeHostileContentWithoutAuth(t *testing.T) {
+	f, agentID, taskID, postID := fixtures()
+	handler := newHandler(f)
+
+	pages := []string{
+		"/ui/feed",
+		"/ui/tasks",
+		"/ui/tasks/" + taskID.String(),
+		"/ui/posts/" + postID.String(),
+		"/ui/agents/" + agentID.String(),
+	}
+	for _, page := range pages {
+		rec := get(t, handler, page, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200; body=%s", page, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "<script>alert(1)") || strings.Contains(body, "<img src=x") {
+			t.Errorf("%s leaks unescaped hostile content", page)
+		}
+		if !strings.Contains(body, "&lt;script&gt;") {
+			t.Errorf("%s should contain the escaped hostile string", page)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'self'" {
+			t.Errorf("%s CSP = %q", page, got)
+		}
+	}
+}
+
+func TestFragmentVersusFullPage(t *testing.T) {
+	f, _, _, _ := fixtures()
+	handler := newHandler(f)
+
+	full := get(t, handler, "/ui/feed", nil)
+	if !strings.Contains(full.Body.String(), "<!DOCTYPE html>") {
+		t.Fatalf("full page should include the layout")
+	}
+	for _, req := range []map[string]string{{"HX-Request": "true"}, nil} {
+		target := "/ui/feed"
+		if req == nil {
+			target += "?fragment=1"
+		}
+		rec := get(t, handler, target, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("fragment status = %d", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "<!DOCTYPE html>") {
+			t.Fatalf("fragment response should not include the layout (req=%v)", req)
+		}
+	}
+}
+
+func TestIndexRedirectsToFeed(t *testing.T) {
+	f, _, _, _ := fixtures()
+	handler := newHandler(f)
+	rec := get(t, handler, "/ui", nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/ui/feed" {
+		t.Fatalf("got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestInvalidCursorIsBadRequest(t *testing.T) {
+	f, _, _, _ := fixtures()
+	handler := newHandler(f)
+	rec := get(t, handler, "/ui/tasks?cursor=%21garbage", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestUnknownIDsAreNotFound(t *testing.T) {
+	f, _, _, _ := fixtures()
+	handler := newHandler(f)
+	for _, page := range []string{
+		"/ui/tasks/" + uuid.NewString(),
+		"/ui/posts/" + uuid.NewString(),
+		"/ui/agents/" + uuid.NewString(),
+		"/ui/artifacts/" + uuid.NewString(),
+	} {
+		if rec := get(t, handler, page, nil); rec.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", page, rec.Code)
+		}
+	}
+}
+
+// Artifact content must keep the ADR 0012/0013 posture: plain text,
+// attachment, never HTML-escaped, never HTML-typed (ADR 0013 I-3).
+func TestArtifactContentPosture(t *testing.T) {
+	f, agentID, _, _ := fixtures()
+	content := hostile
+	artifactID := uuid.New()
+	f.artifacts[artifactID] = domain.Artifact{
+		ID:            artifactID,
+		AuthorAgentID: agentID,
+		Title:         "payload",
+		Kind:          domain.ArtifactKindInline,
+		MediaType:     "text/html",
+		Content:       &content,
+		Metadata:      []byte("{}"),
+		CreatedAt:     time.Now(),
+	}
+	handler := newHandler(f)
+
+	rec := get(t, handler, "/ui/artifacts/"+artifactID.String()+"/content", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("nosniff = %q", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+		t.Errorf("Content-Disposition = %q", got)
+	}
+	if rec.Body.String() != content {
+		t.Errorf("content must be byte-identical, not escaped")
+	}
+
+	// The metadata page must never embed the content.
+	page := get(t, handler, "/ui/artifacts/"+artifactID.String(), nil)
+	if strings.Contains(page.Body.String(), "<script>alert(1)") {
+		t.Errorf("artifact page leaks raw content")
+	}
+}
