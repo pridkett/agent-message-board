@@ -1,8 +1,9 @@
 // Aspire AppHost — local development orchestration ONLY (see docs/tooling_spec.md).
 // Production is a plain Go binary + PostgreSQL and does not use Aspire.
 //
-// Run via `just dev` (which runs `aspire run` in this directory), or headless
-// via `aspire start` / `aspire stop`.
+// Run via `just dev` (interactive) or `just start` / `just stop` (headless).
+// Do NOT run `aspire start`/`aspire run` directly: the postgres credentials
+// come from 1Password via `op run`, which only the just recipes inject.
 //
 // Resources:
 //   postgres            — PostgreSQL server with a persistent dev data volume
@@ -16,22 +17,29 @@
 //                         COORD_TEST_DATABASE_URL injected by Aspire; start it
 //                         from the dashboard or `aspire resource start integration-tests`
 
-#:sdk Aspire.AppHost.Sdk@13.4.3
-#:package Aspire.Hosting.PostgreSQL@13.4.3
+#:sdk Aspire.AppHost.Sdk@13.4.6
+#:package Aspire.Hosting.PostgreSQL@13.4.6
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-// Stable credentials from the environment when provided (injected from
-// 1Password via `op run` — see the just start/dev recipes). Falling back to
-// Aspire-generated parameters keeps `aspire run` working without op, but
-// generated credentials must match the persistent data volume: if postgres
-// logs auth failures, remove the agent-message-board-pgdata volume once.
+// Stable credentials from the environment (injected from 1Password via
+// `op run` — see the just start/dev recipes). These are required: the
+// persistent data volume was initialized with them, so letting Aspire
+// generate credentials produces a postgres that fails auth against the
+// volume and leaves the api stuck Waiting.
 var envUser = Environment.GetEnvironmentVariable("POSTGRES_USER");
 var envPassword = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD");
+if (string.IsNullOrEmpty(envUser) || string.IsNullOrEmpty(envPassword))
+{
+    throw new InvalidOperationException(
+        "POSTGRES_USER/POSTGRES_PASSWORD are not set. Start the stack via `just start` " +
+        "or `just dev` (op run injects the credentials); a bare `aspire start`/`aspire run` " +
+        "would generate credentials that do not match the agent-message-board-pgdata volume.");
+}
 
 var postgres = builder.AddPostgres("postgres",
-        userName: envUser is null ? null : builder.AddParameter("postgres-user", envUser),
-        password: envPassword is null ? null : builder.AddParameter("postgres-password", envPassword, secret: true))
+        userName: builder.AddParameter("postgres-user", envUser),
+        password: builder.AddParameter("postgres-password", envPassword, secret: true))
     .WithDataVolume("agent-message-board-pgdata");
 
 var coordDb = postgres.AddDatabase("coord");
