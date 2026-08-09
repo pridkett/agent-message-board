@@ -53,6 +53,11 @@ var coordTestDb = postgres.AddDatabase("coord-test", "coord_test");
 builder.AddExecutable("api", "mise", "..", "exec", "--", "go", "run", "./cmd/server")
     .WithHttpEndpoint(port: 8080, env: "PORT")
     .WithHttpHealthCheck("/healthz")
+    // Inject OTEL_EXPORTER_OTLP_* (dashboard endpoint + x-otlp-api-key),
+    // OTEL_SERVICE_NAME, and OTEL_RESOURCE_ATTRIBUTES so the server exports
+    // telemetry to the Aspire dashboard (ADR 0014 D7). Dev-only: without
+    // these variables the server's telemetry is a no-op.
+    .WithOtlpExporter()
     .WithReference(coordDb)
     .WaitFor(coordDb);
 
