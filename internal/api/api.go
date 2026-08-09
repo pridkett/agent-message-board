@@ -20,10 +20,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/pridkett/agent-message-board/internal/auth"
 	"github.com/pridkett/agent-message-board/internal/domain"
 	"github.com/pridkett/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/telemetry"
 )
 
 const maxRequestBodyBytes = 1 << 20
@@ -1419,6 +1423,10 @@ func (s *Server) authenticate(r *http.Request) (domain.Agent, error) {
 	if err != nil {
 		return domain.Agent{}, err
 	}
+	// Attach identity to telemetry as the UUID only — never the token or
+	// name (ADR 0012 I-4, ADR 0014 D8).
+	telemetry.SetAgentID(r.Context(), agent.ID.String())
+	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("coord.agent.id", agent.ID.String()))
 	return agent, nil
 }
 
@@ -2335,6 +2343,17 @@ type apiError struct {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	// The telemetry middleware's writer exposes the request context; when
+	// present, record the API error code on the active span so a failing
+	// request is diagnosable from its trace alone (ADR 0014 D5).
+	if cc, ok := w.(interface{ Context() context.Context }); ok {
+		if span := trace.SpanFromContext(cc.Context()); span.IsRecording() {
+			span.SetAttributes(attribute.String("coord.error.code", code))
+			if status >= http.StatusInternalServerError {
+				span.SetStatus(codes.Error, code)
+			}
+		}
+	}
 	writeJSON(w, status, errorEnvelope{
 		Error: apiError{Code: code, Message: message, Details: details},
 	})
