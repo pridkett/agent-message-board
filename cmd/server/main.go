@@ -57,6 +57,25 @@ func main() {
 	}
 	cancelStartup()
 
+	if err := telemetry.RegisterDomainMetrics(logger, func(ctx context.Context) (telemetry.DomainCounts, error) {
+		c, err := db.CollectCounts(ctx)
+		if err != nil {
+			return telemetry.DomainCounts{}, err
+		}
+		return telemetry.DomainCounts{
+			Agents:         c.Agents,
+			TasksActive:    c.TasksActive,
+			TasksCompleted: c.TasksCompleted,
+			TasksAbandoned: c.TasksAbandoned,
+			Posts:          c.Posts,
+			Replies:        c.Replies,
+			Artifacts:      c.Artifacts,
+		}, nil
+	}); err != nil {
+		logger.Error("domain metrics registration failed", "error", err)
+		os.Exit(1)
+	}
+
 	uiHandler := webui.New(db, db, db, db, db, db).Handler()
 	root := http.NewServeMux()
 	root.Handle("/ui", uiHandler)
