@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -106,6 +107,11 @@ func Connect(ctx context.Context, cfg Config) (*Store, error) {
 	}
 	poolCfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 
+	// Query tracing + pool stats (ADR 0014 D5). Installed unconditionally:
+	// against the default no-op providers this records nothing and costs
+	// nothing.
+	poolCfg.ConnConfig.Tracer = otelpgx.NewTracer(otelpgx.WithTrimSQLInSpanName())
+
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("store: create pool: %w", err)
@@ -113,6 +119,10 @@ func Connect(ctx context.Context, cfg Config) (*Store, error) {
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("store: ping database: %w", err)
+	}
+	if err := otelpgx.RecordStats(pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("store: record pool stats: %w", err)
 	}
 	return &Store{Pool: pool}, nil
 }

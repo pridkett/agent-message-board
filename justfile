@@ -52,8 +52,10 @@ test-unit:
     mise exec -- go test ./...
 
 # Run integration tests (requires a PostgreSQL; see test/README once present)
+# -p 1: integration test packages share one database (COORD_TEST_DATABASE_URL)
+# and truncate it between tests, so packages must not run concurrently.
 test-integration:
-    mise exec -- go test -tags integration ./...
+    mise exec -- go test -tags integration -p 1 ./...
 
 # Run the full test suite
 test: test-unit
