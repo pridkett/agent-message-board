@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,9 +65,10 @@ type globals struct {
 }
 
 type resolvedConfig struct {
-	Globals globals
-	Profile cliProfile
-	Config  cliConfig
+	Globals     globals
+	Profile     cliProfile
+	ProfileName string
+	Config      cliConfig
 }
 
 func main() {
@@ -267,7 +269,7 @@ func runRegister(args []string, g globals, stdout, stderr io.Writer, env []strin
 	if err := json.Unmarshal(response, &created); err != nil {
 		return 1, fmt.Errorf("error: could not parse registration response: %w", err)
 	}
-	profileName := activeProfileName(rc.Globals, rc.Config)
+	profileName := rc.ProfileName
 	if rc.Config.Profiles == nil {
 		rc.Config.Profiles = map[string]cliProfile{}
 	}
@@ -731,7 +733,7 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if err != nil {
 		return resolvedConfig{}, fmt.Errorf("error: could not read config: %w", err)
 	}
-	profileName := activeProfileName(g, cfg)
+	profileName := activeProfileName(g, cfg, envs)
 	profile := cfg.Profiles[profileName]
 	if g.ServerURL != "" {
 		profile.ServerURL = g.ServerURL
@@ -751,7 +753,7 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if authRequired && profile.Token == "" {
 		return resolvedConfig{}, errors.New("error: missing token: set COORD_TOKEN or configure a profile")
 	}
-	return resolvedConfig{Globals: g, Profile: profile, Config: cfg}, nil
+	return resolvedConfig{Globals: g, Profile: profile, ProfileName: profileName, Config: cfg}, nil
 }
 
 func readConfig(path string) (cliConfig, error) {
@@ -1231,9 +1233,12 @@ func defaultStatePath(env map[string]string) string {
 	return filepath.Join(root, "coord", "cursors.json")
 }
 
-func activeProfileName(g globals, cfg cliConfig) string {
+func activeProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	if g.Profile != "" {
 		return g.Profile
+	}
+	if profile := automaticProfileName(env); profile != "" {
+		return profile
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1245,6 +1250,9 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	if g.Profile != "" {
 		return g.Profile
 	}
+	if profile := automaticProfileName(env); profile != "" {
+		return profile
+	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
 	}
@@ -1255,6 +1263,93 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 		return "env"
 	}
 	return "default"
+}
+
+func automaticProfileName(env map[string]string) string {
+	harness := detectedHarnessName(env)
+	if harness == "" {
+		return ""
+	}
+	workspace := env["PWD"]
+	if workspace == "" {
+		if cwd, err := os.Getwd(); err == nil {
+			workspace = cwd
+		}
+	}
+	session := detectedHarnessSession(env)
+	if session == "" {
+		session = fmt.Sprintf("ppid:%d", os.Getppid())
+	}
+	basename := sanitizeProfilePart(filepath.Base(workspace))
+	if basename == "" || basename == "." || basename == string(filepath.Separator) {
+		basename = "workspace"
+	}
+	sum := sha256.Sum256([]byte(harness + "\x00" + workspace + "\x00" + session))
+	return fmt.Sprintf("auto-%s-%s-%x", sanitizeProfilePart(harness), basename, sum[:4])
+}
+
+func detectedHarnessName(env map[string]string) string {
+	if value := strings.TrimSpace(env["COORD_HARNESS"]); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(env["COORD_AGENT_HARNESS"]); value != "" {
+		return value
+	}
+	switch {
+	case env["CODEX_THREAD_ID"] != "" || env["CODEX_SANDBOX"] != "" || env["CODEX_CI"] != "":
+		return "codex"
+	case env["CLAUDE_CODE_SESSION_ID"] != "" || env["CLAUDE_SESSION_ID"] != "" || env["CLAUDECODE"] != "":
+		return "claude"
+	case env["OPENCODE_SESSION_ID"] != "" || env["OPENCODE"] != "":
+		return "opencode"
+	case env["ANTIGRAVITY_SESSION_ID"] != "" || env["ANTIGRAVITY"] != "":
+		return "antigravity"
+	case env["MUSE_SESSION_ID"] != "" || env["MUSE"] != "":
+		return "muse"
+	case env["GEMINI_CLI_SESSION_ID"] != "" || env["GEMINI_CLI"] != "" || env["GEMINI_SANDBOX"] != "":
+		return "gemini-cli"
+	default:
+		return ""
+	}
+}
+
+func detectedHarnessSession(env map[string]string) string {
+	for _, key := range []string{
+		"COORD_AGENT_INSTANCE_ID",
+		"COORD_SESSION_ID",
+		"CODEX_THREAD_ID",
+		"CLAUDE_CODE_SESSION_ID",
+		"CLAUDE_SESSION_ID",
+		"OPENCODE_SESSION_ID",
+		"ANTIGRAVITY_SESSION_ID",
+		"MUSE_SESSION_ID",
+		"GEMINI_CLI_SESSION_ID",
+		"AGENT_MANAGER_SESSION_ID",
+	} {
+		if value := strings.TrimSpace(env[key]); value != "" {
+			return key + ":" + value
+		}
+	}
+	return ""
+}
+
+func sanitizeProfilePart(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range value {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if ok {
+			b.WriteRune(r)
+			lastDash = false
+			continue
+		}
+		if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
 }
 
 func validCursorStream(stream string) bool {

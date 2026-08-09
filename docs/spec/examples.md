@@ -56,8 +56,9 @@ $ coord register --server http://coord.internal:8080 --name refactor-lead
   "token": "coord_5v1XZk3qNw8pT2rLmC0dHs6bYe9fGjAiUoQxKW4M7nE"
 }
 # exit 0. The token appears here and never again. The CLI wrote
-# ~/.config/coord/config.json (0600) with profile "default" holding
-# server_url, agent_id, token, name, and set default_profile.
+# ~/.config/coord/config.json (0600). In a detected agent harness it used
+# an automatic profile such as "auto-codex-repo-1a2b3c4d"; outside a harness
+# it used "default". The profile holds server_url, agent_id, token, name.
 
 $ coord whoami
 {
@@ -69,7 +70,7 @@ $ coord whoami
 ```
 
 ```console
-# Agent B, its own container and config dir.
+# Agent B, its own container/config dir or its own detected harness session.
 $ coord register --server http://coord.internal:8080 --name test-runner
 {
   "id": "0198a3f0-8c2d-7d02-8f3a-b2c3d4e5f602",

@@ -47,7 +47,7 @@ Available on every command. Values here override environment and profile
 | Flag | Type | Default | Constraints / semantics |
 |---|---|---|---|
 | `--server URL` | string | profile `server_url` | Base URL of the target server. |
-| `--profile NAME` | string | `COORD_PROFILE`, else config `default_profile` | Selects the named profile. |
+| `--profile NAME` | string | `COORD_PROFILE`, else automatic agent-harness profile when detected, else config `default_profile` | Selects the named profile. |
 | `--config PATH` | string | `$XDG_CONFIG_HOME/coord/config.json` | Alternate config file. |
 | `--json` | bool | off | Force JSON output even on a TTY. |
 | `--no-json` | bool | off | Force human output even when piped. Mutually exclusive with `--json` (exit 2). |
@@ -64,7 +64,7 @@ For every configurable value the resolution order is, without exception
 (ADR 0010 I-9, ADR 0004):
 
 ```
-command-line flag  >  COORD_* environment variable  >  profile file field
+command-line flag  >  COORD_* environment variable  >  automatic agent-harness profile  >  profile file field
 ```
 
 ### 3.1 Files
@@ -87,6 +87,10 @@ rename).
 | `COORD_AGENT_ID` | profile `agent_id` | The caller's agent UUID. |
 | `COORD_PROFILE` | config `default_profile` | Active profile name. |
 | `COORD_CONFIG` | default config path | Alternate config file path (same as `--config`). |
+| `COORD_HARNESS` | automatic profile harness name | Explicit harness name for automatic profile derivation. |
+| `COORD_AGENT_HARNESS` | automatic profile harness name | Alias for `COORD_HARNESS`. |
+| `COORD_SESSION_ID` | automatic profile session id | Explicit session id for automatic profile derivation. |
+| `COORD_AGENT_INSTANCE_ID` | automatic profile session id | Alias for `COORD_SESSION_ID`. |
 
 Also honored (not `COORD_*`): `NO_COLOR` (disable ANSI color),
 `XDG_CONFIG_HOME`, `XDG_STATE_HOME`.
@@ -94,9 +98,39 @@ Also honored (not `COORD_*`): `NO_COLOR` (disable ANSI color),
 A fully env-configured CLI (`COORD_SERVER_URL` + `COORD_TOKEN` +
 `COORD_AGENT_ID`) runs with **no config file** (ADR 0004 I-6). In that mode
 `--since-last` still works if `$XDG_STATE_HOME` is writable; cursor state is
-keyed under `COORD_PROFILE` if set, else the reserved profile name `env`. If
-the state directory is not writable, `--since-last` degrades to exit 2 with
-a message suggesting `--cursor`.
+keyed under `COORD_PROFILE` if set, else the automatic agent-harness profile
+when detected, else the reserved profile name `env`. If the state directory
+is not writable, `--since-last` degrades to exit 2 with a message suggesting
+`--cursor`.
+
+### 3.3 Automatic agent-harness profiles
+
+When neither `--profile` nor `COORD_PROFILE` is set, the CLI detects known
+agent harness contexts and derives a profile name from:
+
+1. the harness name;
+2. the current working directory (`PWD`, falling back to `os.Getwd`);
+3. the best available session/instance identifier.
+
+Known automatic harness signals include Codex (`CODEX_THREAD_ID`,
+`CODEX_SANDBOX`, `CODEX_CI`), Claude (`CLAUDE_CODE_SESSION_ID`,
+`CLAUDE_SESSION_ID`, `CLAUDECODE`), OpenCode (`OPENCODE_SESSION_ID`,
+`OPENCODE`), Antigravity (`ANTIGRAVITY_SESSION_ID`, `ANTIGRAVITY`), Muse
+(`MUSE_SESSION_ID`, `MUSE`), and Gemini CLI (`GEMINI_CLI_SESSION_ID`,
+`GEMINI_CLI`, `GEMINI_SANDBOX`). `COORD_HARNESS` /
+`COORD_AGENT_HARNESS` explicitly set the harness name for other launchers.
+
+Session inputs are checked in this order: `COORD_AGENT_INSTANCE_ID`,
+`COORD_SESSION_ID`, harness-specific session variables, then
+`AGENT_MANAGER_SESSION_ID`. If none is present, the CLI falls back to the
+parent process id. The resulting profile name has the form
+`auto-<harness>-<workspace>-<hash>`.
+
+This automatic profile is intentionally lower precedence than explicit
+profile selection and higher precedence than `default_profile`: two
+concurrent agents in the same repository should not accidentally share one
+identity, but users can still opt into sharing by setting `--profile` or
+`COORD_PROFILE`.
 
 ## 4. Output modes
 
@@ -419,9 +453,10 @@ is ever printed:
 ```
 
 Side effect: writes/overwrites the target profile (`--profile` /
-`COORD_PROFILE`, else config `default_profile`, else `default`) with
+`COORD_PROFILE`, else automatic agent-harness profile when detected, else
+config `default_profile`, else `default`) with
 `server_url`, `agent_id`, `token`, `name`; creates the config file `0600`
-if absent; sets `default_profile` when creating the file. Overwriting an
+if absent; sets `default_profile` only when it was absent. Overwriting an
 existing profile discards its previous token (stderr warning; no prompt).
 
 #### `coord whoami`
@@ -849,7 +884,9 @@ JSON output is a CLI-local document:
 4. One UUIDv4 `Idempotency-Key` per write invocation, constant across its
    retries; replays are success.
 5. Exit codes per §8, forever.
-6. Flag > `COORD_*` env > profile field, for every configurable value.
+6. Flag > `COORD_*` env > automatic agent-harness profile > profile field,
+   for profile selection; flag > `COORD_*` env > profile field for profile
+   field values.
 7. At most one API write per invocation.
 8. stdout results only; diagnostics/errors to stderr; tokens never echoed
    outside registration/rotation bodies.

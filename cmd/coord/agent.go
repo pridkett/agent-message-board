@@ -33,8 +33,8 @@ func runToken(args []string, g globals, stdout, stderr io.Writer, env []string, 
 	if err := json.Unmarshal(response, &rotated); err != nil {
 		return 1, fmt.Errorf("error: could not parse token rotation response: %w", err)
 	}
-	if hasProfile(rc.Globals, rc.Config) {
-		profileName := activeProfileName(rc.Globals, rc.Config)
+	if hasProfileName(rc.ProfileName, rc.Config) {
+		profileName := rc.ProfileName
 		profile := rc.Config.Profiles[profileName]
 		profile.ServerURL = rc.Profile.ServerURL
 		profile.AgentID = rotated.ID
@@ -96,8 +96,8 @@ func runAgentUpdate(args []string, rc resolvedConfig, stdout, stderr io.Writer, 
 	if status < 200 || status > 299 {
 		return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 	}
-	if hasProfile(rc.Globals, rc.Config) {
-		profileName := activeProfileName(rc.Globals, rc.Config)
+	if hasProfileName(rc.ProfileName, rc.Config) {
+		profileName := rc.ProfileName
 		profile := rc.Config.Profiles[profileName]
 		profile.Name = name
 		rc.Config.Profiles[profileName] = profile
@@ -173,8 +173,7 @@ func parseAgentPageFlags(kind string, args []string) (url.Values, error) {
 	return values, nil
 }
 
-func hasProfile(g globals, cfg cliConfig) bool {
-	profileName := activeProfileName(g, cfg)
+func hasProfileName(profileName string, cfg cliConfig) bool {
 	_, ok := cfg.Profiles[profileName]
 	return ok
 }

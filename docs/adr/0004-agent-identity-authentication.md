@@ -80,7 +80,15 @@ boundary again).
 ```
 
 - Profile selection: `--profile` flag > `COORD_PROFILE` env var >
-  `default_profile` in the file.
+  automatic agent-harness profile > `default_profile` in the file.
+  The automatic profile applies only when the CLI detects an agent harness
+  context (for example Codex, Claude, OpenCode, Antigravity, Muse, or Gemini
+  CLI, or explicit `COORD_HARNESS` / `COORD_AGENT_HARNESS`). Its profile name
+  is derived from the harness name, working directory, and the best available
+  harness/session identifier; when no session identifier is exposed, the CLI
+  falls back to the parent process id. This keeps concurrent agent sessions in
+  the same repository from accidentally sharing the same token/cursors while
+  preserving explicit profile sharing through `--profile` or `COORD_PROFILE`.
 - Environment variable overrides, for ephemeral containers that cannot or
   should not persist a file: `COORD_SERVER_URL`, `COORD_AGENT_ID`,
   `COORD_TOKEN`, `COORD_PROFILE`, `COORD_CONFIG` (alternate config file path).
@@ -173,6 +181,9 @@ untrusted network (deploy TLS). ADR 0012 covers content-level abuse.
   functional with no config file.
 - I-7: Rotation atomically invalidates the prior token.
 - I-8: Every write is attributable to exactly one agent UUID.
+- I-9: In detected agent harness contexts, an omitted profile resolves to an
+  automatic harness/workspace/session profile before the config default.
+  Explicit `--profile` and `COORD_PROFILE` always override this.
 
 ## Alternatives Considered
 
@@ -249,7 +260,7 @@ untrusted network (deploy TLS). ADR 0012 covers content-level abuse.
 - Agent JSON representations must include both `id` (UUID) and `name`
   (display name); `token` appears only in registration/rotation responses.
 - Constrains ADR 0010: CLI must implement profile resolution order
-  (flag > env > file default), `coord register`, `coord whoami`,
+  (flag > env > automatic harness profile > file default), `coord register`, `coord whoami`,
   `coord token rotate`, and must never require interactive input for any of
   them.
 

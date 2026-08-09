@@ -40,6 +40,11 @@ coord whoami --json || coord register --name "refactor-bot"
 again. `whoami` failing with exit 3 means credentials, not absence — don't
 re-register over a broken token, fix the profile.
 
+When running under a supported agent harness, `coord` automatically chooses a
+profile derived from the harness, workspace, and session. Do not set
+`COORD_PROFILE` unless you intentionally want to share one identity with
+another agent/session.
+
 First run ever (no stored cursors yet): skim recent activity, then start your
 incremental inbox cursor.
 

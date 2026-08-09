@@ -101,6 +101,123 @@ func TestRegisterPostsAndSavesProfile(t *testing.T) {
 	}
 }
 
+func TestRegisterUsesAutomaticHarnessProfile(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	workspace := filepath.Join(t.TempDir(), "same-repo")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"codex-worker","created_at":"2026-08-07T14:02:11.482910Z","token":"coord_auto"}`))
+	}))
+	defer server.Close()
+
+	env := []string{
+		"HOME=" + t.TempDir(),
+		"PWD=" + workspace,
+		"CODEX_THREAD_ID=019fe648-4558-7603-b165-9229b0cde055",
+	}
+	wantProfile := activeProfileName(globals{}, cliConfig{}, envMap(env))
+	if !strings.HasPrefix(wantProfile, "auto-codex-same-repo-") {
+		t.Fatalf("automatic profile = %q, want codex workspace profile", wantProfile)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"register", "--name", "codex-worker", "--server", server.URL, "--config", configPath}, &stdout, &stderr, env, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var cfg cliConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if cfg.DefaultProfile != wantProfile {
+		t.Fatalf("default profile = %q, want %q", cfg.DefaultProfile, wantProfile)
+	}
+	if cfg.Profiles[wantProfile].Token != "coord_auto" {
+		t.Fatalf("auto profile = %+v", cfg.Profiles[wantProfile])
+	}
+	if _, ok := cfg.Profiles["default"]; ok {
+		t.Fatalf("unexpected shared default profile in config: %+v", cfg.Profiles)
+	}
+}
+
+func TestAutomaticHarnessProfilesDifferBySession(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "same-repo")
+	base := []string{"HOME=" + t.TempDir(), "PWD=" + workspace}
+	first := append(base, "CODEX_THREAD_ID=session-a")
+	second := append(base, "CODEX_THREAD_ID=session-b")
+
+	firstProfile := activeProfileName(globals{}, cliConfig{}, envMap(first))
+	secondProfile := activeProfileName(globals{}, cliConfig{}, envMap(second))
+	if firstProfile == secondProfile {
+		t.Fatalf("automatic profiles matched: %q", firstProfile)
+	}
+}
+
+func TestExplicitProfileOverridesAutomaticHarnessProfile(t *testing.T) {
+	env := []string{
+		"HOME=" + t.TempDir(),
+		"PWD=" + t.TempDir(),
+		"CODEX_THREAD_ID=session-a",
+	}
+	got := activeProfileName(globals{Profile: "shared-reviewer"}, cliConfig{DefaultProfile: "local"}, envMap(env))
+	if got != "shared-reviewer" {
+		t.Fatalf("profile = %q, want explicit profile", got)
+	}
+}
+
+func TestWhoamiUsesAutomaticHarnessProfileBeforeConfigDefault(t *testing.T) {
+	autoEnv := []string{
+		"HOME=" + t.TempDir(),
+		"PWD=" + filepath.Join(t.TempDir(), "same-repo"),
+		"CODEX_THREAD_ID=session-a",
+	}
+	autoProfile := activeProfileName(globals{}, cliConfig{}, envMap(autoEnv))
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := writeJSONFile(configPath, cliConfig{
+		DefaultProfile: "default",
+		Profiles: map[string]cliProfile{
+			"default": {
+				ServerURL: "http://default.invalid",
+				Token:     "default-token",
+			},
+			autoProfile: {
+				ServerURL: "http://auto.invalid",
+				Token:     "auto-token",
+			},
+		},
+	}, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer auto-token" {
+			t.Fatalf("Authorization = %q, want auto token", got)
+		}
+		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"codex-worker","created_at":"2026-08-07T14:02:11.482910Z"}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"whoami", "--server", server.URL, "--config", configPath}, &stdout, &stderr, autoEnv, server.Client())
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"name":"codex-worker"`) {
+		t.Fatalf("stdout = %q, want whoami body", stdout.String())
+	}
+}
+
 func TestWhoamiUsesEnvCredentials(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/agents/me" {
