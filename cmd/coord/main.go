@@ -116,6 +116,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	if client == nil {
 		client = http.DefaultClient
 	}
+	client = withTraceparent(client, envMap(env))
 
 	switch remaining[0] {
 	case "register":
