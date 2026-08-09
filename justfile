@@ -25,9 +25,11 @@ start:
     -cd apphost && aspire stop --non-interactive 2>/dev/null
     # setsid detaches from the controlling terminal: `aspire start`'s background
     # AppHost otherwise stays in the terminal's session and dies from SIGHUP
-    # when the pty closes (macOS has no setsid(8), hence perl).
-    cd apphost && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' -- op run --env-file ../.env.op --no-masking -- aspire start --non-interactive
-    cd apphost && aspire wait api --timeout 180
+    # when the pty closes (macOS has no setsid(8), hence perl). Ignore this
+    # line's exit code: `op run` can exit 255 during tty teardown after the
+    # AppHost started fine — `aspire wait` below is the real success gate.
+    -cd apphost && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' -- op run --env-file ../.env.op --no-masking -- aspire start --non-interactive < /dev/null
+    cd apphost && aspire wait api --timeout 180 || { echo "AppHost failed to start — check aspire logs in ~/.aspire/logs"; exit 1; }
     cd apphost && aspire describe api --non-interactive
     # Dashboard URL with its login token (minted fresh on every start):
     cd apphost && aspire ps --non-interactive
