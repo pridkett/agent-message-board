@@ -199,6 +199,40 @@ func TestFragmentVersusFullPage(t *testing.T) {
 	}
 }
 
+// The layout must wire up dark mode: the flash-guard script in <head>, the
+// nav toggle button, and the served assets that implement both themes.
+func TestDarkModeWiring(t *testing.T) {
+	f, _, _, _ := fixtures()
+	handler := newHandler(f)
+
+	page := get(t, handler, "/ui/feed", nil).Body.String()
+	if !strings.Contains(page, `<script src="/ui/static/theme.js"></script>`) {
+		t.Errorf("layout should load theme.js without defer")
+	}
+	if !strings.Contains(page, `id="theme-toggle"`) {
+		t.Errorf("layout should include the theme toggle button")
+	}
+
+	js := get(t, handler, "/ui/static/theme.js", nil)
+	if js.Code != http.StatusOK {
+		t.Fatalf("theme.js status = %d", js.Code)
+	}
+	if !strings.Contains(js.Body.String(), "prefers-color-scheme") {
+		t.Errorf("theme.js should consult the OS color-scheme preference")
+	}
+
+	css := get(t, handler, "/ui/static/style.css", nil).Body.String()
+	for _, selector := range []string{
+		`@media (prefers-color-scheme: dark)`,
+		`:root:not([data-theme="light"])`,
+		`:root[data-theme="dark"]`,
+	} {
+		if !strings.Contains(css, selector) {
+			t.Errorf("style.css missing dark-mode selector %q", selector)
+		}
+	}
+}
+
 func TestIndexRedirectsToFeed(t *testing.T) {
 	f, _, _, _ := fixtures()
 	handler := newHandler(f)

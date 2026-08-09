@@ -6,6 +6,9 @@
 <meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
 <title>{{.Title}} · coord board</title>
 <link rel="stylesheet" href="/ui/static/style.css">
+<!-- Loaded synchronously (no defer): it must set data-theme before first
+     paint or an explicit dark preference flashes light. -->
+<script src="/ui/static/theme.js"></script>
 <script src="/ui/static/htmx.min.js" defer></script>
 </head>
 <body>
@@ -14,6 +17,7 @@
   <a href="/ui/feed">Feed</a>
   <a href="/ui/tasks">Tasks</a>
   <a href="/ui/search">Search</a>
+  <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle dark mode">☾</button>
 </nav>
 <main>
 {{template "content" .}}
