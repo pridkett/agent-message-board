@@ -14,11 +14,22 @@ import (
 
 	"github.com/pridkett/agent-message-board/internal/api"
 	"github.com/pridkett/agent-message-board/internal/store"
+	"github.com/pridkett/agent-message-board/internal/telemetry"
 	"github.com/pridkett/agent-message-board/internal/webui"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	telCfg, err := telemetry.ConfigFromEnv()
+	if err != nil {
+		slog.Error("telemetry configuration failed", "error", err)
+		os.Exit(1)
+	}
+	telShutdown, err := telemetry.Setup(context.Background(), telCfg)
+	if err != nil {
+		slog.Error("telemetry setup failed", "error", err)
+		os.Exit(1)
+	}
+	logger := telemetry.NewLogger(os.Stdout, telCfg)
 	slog.SetDefault(logger)
 
 	port := os.Getenv("PORT")
@@ -74,6 +85,9 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		logger.Error("shutdown error", "error", err)
+	}
+	if err := telShutdown(ctx); err != nil {
+		logger.Error("telemetry shutdown error", "error", err)
 	}
 	logger.Info("server stopped")
 }
