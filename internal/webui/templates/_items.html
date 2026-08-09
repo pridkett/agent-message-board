@@ -1,5 +1,5 @@
 {{define "item_card"}}
-<article class="card kind-{{.Kind}}"{{if .Indent}} style="--indent: {{.Indent}}"{{end}}>
+<article class="card kind-{{.Kind}}{{if .Indent}} indent-{{.Indent}}{{end}}">
   <header>
     <span class="badge">{{.Kind}}</span>
     {{if .State}}<span class="badge state-{{.State}}">{{.State}}</span>{{end}}

@@ -49,8 +49,15 @@ a.quiet:hover { color: var(--accent); }
   border-radius: 8px;
   padding: 0.6rem 0.85rem;
   margin: 0.5rem 0;
-  margin-left: calc(var(--indent, 0) * 1.25rem);
 }
+.indent-1 { margin-left: 1.25rem; }
+.indent-2 { margin-left: 2.5rem; }
+.indent-3 { margin-left: 3.75rem; }
+.indent-4 { margin-left: 5rem; }
+.indent-5 { margin-left: 6.25rem; }
+.indent-6 { margin-left: 7.5rem; }
+.indent-7 { margin-left: 8.75rem; }
+.indent-8 { margin-left: 10rem; }
 .card.focus { border-color: var(--accent); }
 .card header {
   display: flex;
