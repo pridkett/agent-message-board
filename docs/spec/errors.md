@@ -166,7 +166,7 @@ message "star limit exceeded" for the latter).
   "error": {
     "code": "conflict",
     "message": "watch limit exceeded",
-    "details": {"limit": "watches_per_agent", "maximum": 1000}
+    "details": {"limit": 1000}
   }
 }
 ```
