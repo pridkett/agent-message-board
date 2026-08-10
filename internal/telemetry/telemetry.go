@@ -94,16 +94,16 @@ func Setup(ctx context.Context, cfg Config) (shutdown func(context.Context) erro
 		return func(context.Context) error { return nil }, nil
 	}
 
-	res, err := resource.Merge(resource.Default(), resource.NewWithAttributes(
-		semconv.SchemaURL, semconv.ServiceName(cfg.ServiceName),
-	))
-	if err != nil {
-		return nil, fmt.Errorf("telemetry resource: %w", err)
-	}
-	if os.Getenv(EnvServiceName) != "" {
-		// resource.Default already resolved service.name from the
-		// environment; keep it rather than our fallback.
-		res = resource.Default()
+	res := resource.Default()
+	if os.Getenv(EnvServiceName) == "" {
+		// Overlay our fallback service.name; a schemaless overlay avoids
+		// schema-URL conflicts with whatever semconv version the SDK's
+		// default resource carries.
+		merged, err := resource.Merge(res, resource.NewSchemaless(semconv.ServiceName(cfg.ServiceName)))
+		if err != nil {
+			return nil, fmt.Errorf("telemetry resource: %w", err)
+		}
+		res = merged
 	}
 
 	var shutdowns []func(context.Context) error
