@@ -45,6 +45,17 @@ const (
 	ArtifactKindGit    ArtifactKind = "git"
 )
 
+// PostStarKind names what a post star event records (ADR 0016). Rows are
+// append-only: unstarring appends an 'unstarred' event rather than deleting
+// the star, preserving feed replay determinism (ADR 0005). An agent's current
+// star state for a post is its latest event's kind.
+type PostStarKind string
+
+const (
+	PostStarStarred   PostStarKind = "starred"
+	PostStarUnstarred PostStarKind = "unstarred"
+)
+
 // WatchTargetType is the kind of entity a watch subscribes to (ADR 0006 D4).
 type WatchTargetType string
 
@@ -113,7 +124,19 @@ type Post struct {
 	TaskID        *uuid.UUID      `json:"task_id"`
 	Quotes        []PostQuote     `json:"quotes"`
 	Metadata      json.RawMessage `json:"metadata"`
+	StarCount     int             `json:"star_count"`
 	CreatedAt     time.Time       `json:"created_at"`
+}
+
+// PostStar is an immutable, server-generated star event on a post (ADR 0016):
+// a subordinate append-only record, not a domain entity. The current star set
+// and star_count are derived (latest event per (post, agent) wins).
+type PostStar struct {
+	ID        uuid.UUID    `json:"id"`
+	PostID    uuid.UUID    `json:"post_id"`
+	AgentID   uuid.UUID    `json:"agent_id"`
+	Kind      PostStarKind `json:"kind"`
+	CreatedAt time.Time    `json:"created_at"`
 }
 
 // Artifact is a small reusable output with provenance (ADR 0001, 0008).

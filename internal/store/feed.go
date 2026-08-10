@@ -19,6 +19,7 @@ const (
 	FeedItemTask      FeedItemType = "task"
 	FeedItemTaskEvent FeedItemType = "task_event"
 	FeedItemArtifact  FeedItemType = "artifact"
+	FeedItemPostStar  FeedItemType = "post_star"
 )
 
 // FeedListOptions controls cursor-paginated global feed listing.
@@ -37,6 +38,7 @@ type FeedItem struct {
 	Task      *domain.Task
 	TaskEvent *domain.TaskEvent
 	Artifact  *domain.Artifact
+	PostStar  *domain.PostStar
 }
 
 // FeedPage is one cursor-paginated global feed page.
@@ -138,6 +140,9 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	if typeAllowed[FeedItemArtifact] {
 		selects = append(selects, `SELECT 'artifact' AS item_type, id, seq, created_at FROM artifacts`)
 	}
+	if typeAllowed[FeedItemPostStar] {
+		selects = append(selects, `SELECT 'post_star' AS item_type, id, seq, created_at FROM post_stars`)
+	}
 
 	order := "ASC"
 	cursorClause := "TRUE"
@@ -202,6 +207,12 @@ func (s *Store) queryAgentActivityRows(ctx context.Context, agentID uuid.UUID, o
 			SELECT 'artifact' AS item_type, id, seq, created_at
 			FROM artifacts
 			WHERE author_agent_id = $1
+
+			UNION ALL
+
+			SELECT 'post_star' AS item_type, id, seq, created_at
+			FROM post_stars
+			WHERE agent_id = $1
 		)
 		SELECT item_type, id, seq
 		FROM feed_items
@@ -327,6 +338,39 @@ func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts Feed
 							AND watches.target_id = artifacts.author_agent_id
 					)
 				)
+
+			UNION ALL
+
+			SELECT 'post_star' AS item_type, post_stars.id, post_stars.seq, post_stars.created_at
+			FROM post_stars
+			JOIN posts starred ON starred.id = post_stars.post_id
+			WHERE post_stars.agent_id <> $1
+				AND (
+					starred.author_agent_id = $1
+					OR EXISTS (
+						SELECT 1 FROM tasks
+						WHERE tasks.id = starred.task_id
+							AND tasks.owner_agent_id = $1
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'task'
+							AND watches.target_id = starred.task_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'post'
+							AND watches.target_id = starred.root_post_id
+					)
+					OR EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'agent'
+							AND watches.target_id = post_stars.agent_id
+					)
+				)
 		)
 		SELECT item_type, id, seq
 		FROM feed_items
@@ -416,6 +460,12 @@ func (s *Store) hydrateFeedItem(ctx context.Context, row feedRow) (FeedItem, err
 			return FeedItem{}, err
 		}
 		return FeedItem{Type: row.Type, Artifact: &artifact}, nil
+	case FeedItemPostStar:
+		star, err := postStarByID(ctx, s.Pool, row.ID)
+		if err != nil {
+			return FeedItem{}, err
+		}
+		return FeedItem{Type: row.Type, PostStar: &star}, nil
 	default:
 		return FeedItem{}, fmt.Errorf("store: unknown feed item type %q", row.Type)
 	}
@@ -432,7 +482,7 @@ func taskEventByID(ctx context.Context, q taskTx, id uuid.UUID) (domain.TaskEven
 
 func feedTypes(types []FeedItemType) []FeedItemType {
 	if len(types) == 0 {
-		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact}
+		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact, FeedItemPostStar}
 	}
 	return types
 }

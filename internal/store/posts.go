@@ -16,6 +16,23 @@ import (
 
 const maxPostDepth = 100
 
+// starCountExpr returns the derived star_count select expression for the
+// posts table aliased as alias (ADR 0016 D2): the number of agents whose
+// latest post_stars event for the post is 'starred'. Latest-event-wins keeps
+// the count correct even though star rows are append-only.
+func starCountExpr(alias string) string {
+	return `(
+		SELECT count(*)
+		FROM (
+			SELECT DISTINCT ON (ps.agent_id) ps.kind
+			FROM post_stars ps
+			WHERE ps.post_id = ` + alias + `.id
+			ORDER BY ps.agent_id, ps.seq DESC
+		) latest
+		WHERE latest.kind = 'starred'
+	)`
+}
+
 // CreatePostInput describes a post or reply creation request.
 type CreatePostInput struct {
 	AuthorAgentID uuid.UUID
@@ -158,7 +175,7 @@ func (s *Store) ListPosts(ctx context.Context, opts PostListOptions) (PostPage, 
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at, seq
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at, seq
 		FROM posts
 		WHERE `+strings.Join(conditions, " AND ")+`
 		ORDER BY seq ASC
@@ -177,7 +194,7 @@ func (s *Store) ListPostReplies(ctx context.Context, opts PostListOptions) (Post
 	}
 	limit := postLimit(opts.Limit)
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at, seq
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at, seq
 		FROM posts
 		WHERE parent_post_id = $1
 			AND seq > $2
@@ -218,7 +235,7 @@ func (s *Store) ListPostTree(ctx context.Context, opts PostListOptions) (PostPag
 			JOIN descendants parent ON child.parent_post_id = parent.id
 			WHERE child.depth <= $5
 		)
-		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, post.created_at, post.seq
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, `+starCountExpr("post")+`, post.created_at, post.seq
 		FROM posts post
 		JOIN descendants ON descendants.id = post.id
 		WHERE post.seq > $2
@@ -249,7 +266,7 @@ func (s *Store) ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.P
 			JOIN posts child ON child.id = ancestors.id
 			JOIN posts parent ON parent.id = child.parent_post_id
 		)
-		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, post.created_at
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, `+starCountExpr("post")+`, post.created_at
 		FROM posts post
 		JOIN ancestors ON ancestors.id = post.id
 		ORDER BY ancestors.ord ASC
@@ -288,17 +305,20 @@ type postScanner interface {
 }
 
 func postByIDForUpdate(ctx context.Context, tx postQuerier, id uuid.UUID) (domain.Post, error) {
+	// FOR UPDATE cannot lock rows produced by an aggregate subquery, so the
+	// star count is selected as a plain expression over post_stars (no lock
+	// needed there: star rows are append-only).
 	return scanPostRow(tx.QueryRow(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at
 		FROM posts
 		WHERE id = $1
-		FOR UPDATE
+		FOR UPDATE OF posts
 	`, id))
 }
 
 func postByID(ctx context.Context, q postQuerier, id uuid.UUID) (domain.Post, error) {
 	return scanPostRow(q.QueryRow(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at
 		FROM posts
 		WHERE id = $1
 	`, id))
@@ -319,6 +339,7 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 		&post.Depth,
 		&post.TaskID,
 		&post.Metadata,
+		&post.StarCount,
 		&post.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -379,6 +400,7 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 		&post.Depth,
 		&post.TaskID,
 		&post.Metadata,
+		&post.StarCount,
 		&post.CreatedAt,
 		&seq,
 	)
