@@ -22,11 +22,23 @@ const RouteUnmatched = "unmatched"
 func Middleware(logger *slog.Logger, next http.Handler) http.Handler {
 	inner := routeAndLog(logger, next)
 	traced := otelhttp.NewHandler(inner, "coord-api",
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
-		}),
+		otelhttp.WithFilter(traceworthy),
 	)
 	return requestID(traced)
+}
+
+// traceworthy excludes high-frequency machine polling from tracing
+// (ADR 0014 I-5): health probes and the web UI's periodic feed fragment
+// poll (every few seconds per open browser tab, ADR 0013 D5). Full-page
+// /ui/feed loads stay traced; filtered requests still reach the access log.
+func traceworthy(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/healthz", "/readyz":
+		return false
+	case "/ui/feed":
+		return r.URL.Query().Get("fragment") == ""
+	}
+	return true
 }
 
 // requestID installs the per-request info holder and assigns a request ID,

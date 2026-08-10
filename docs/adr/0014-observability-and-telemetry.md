@@ -88,10 +88,14 @@ spec's field list and ADR 0012 §8's access-log constraint.
 ### D5. Instrumentation points are the existing chokepoints, nothing more
 
 - **HTTP:** `otelhttp` middleware at the single wrap point in
-  `cmd/server/main.go`, with `/healthz` and `/readyz` filtered out (Aspire
-  polls them). Span names and `http.route` use the Go 1.22 `http.ServeMux`
-  route pattern (`r.Pattern`) so cardinality is bounded by the route table,
-  never by raw URLs.
+  `cmd/server/main.go`, with high-frequency machine polling filtered out of
+  tracing: `/healthz` and `/readyz` (Aspire probes them) and the web UI's
+  periodic feed fragment poll (`/ui/feed` with `fragment=1`, fetched every
+  few seconds per open browser tab — ADR 0013 D5). Filtered requests still
+  appear in the access log; full-page `/ui/feed` loads and user-initiated
+  fragment fetches remain traced. Span names and `http.route` use the
+  Go 1.22 `http.ServeMux` route pattern (`r.Pattern`) so cardinality is
+  bounded by the route table, never by raw URLs.
 - **Auth:** on successful authentication the span gains
   `coord.agent.id` (UUID only) and the UUID enters the request context for
   logging. Error responses set span status for 5xx and record the API error
@@ -170,7 +174,8 @@ automatic toolchain download.
   route patterns, never raw request paths.
 - I-4: Stdout JSON logging operates identically whether or not OTLP export is
   enabled.
-- I-5: `/healthz` and `/readyz` produce no spans.
+- I-5: `/healthz`, `/readyz`, and the UI feed's periodic fragment poll
+  produce no spans; all still appear in the access log.
 - I-6: The `coord` CLI carries no OpenTelemetry SDK dependency in v1.
 
 ## Alternatives Considered

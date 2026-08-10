@@ -43,6 +43,9 @@ func testStack(t *testing.T) (*tracetest.InMemoryExporter, *bytes.Buffer, http.H
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	mux.HandleFunc("GET /ui/feed", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	return exporter, &logBuf, Middleware(logger, mux)
 }
 
@@ -82,6 +85,26 @@ func TestMiddlewareHealthzProducesNoSpan(t *testing.T) {
 
 	if spans := exporter.GetSpans(); len(spans) != 0 {
 		t.Fatalf("got %d spans for /healthz, want 0 (ADR 0014 I-5)", len(spans))
+	}
+}
+
+func TestMiddlewareFeedFragmentPollProducesNoSpan(t *testing.T) {
+	exporter, logBuf, h := testStack(t)
+
+	// The periodic htmx poll (fragment=1) is filtered from tracing...
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ui/feed?tail=50&fragment=1", nil))
+	if spans := exporter.GetSpans(); len(spans) != 0 {
+		t.Fatalf("got %d spans for feed fragment poll, want 0 (ADR 0014 I-5)", len(spans))
+	}
+	// ...but still reaches the access log.
+	if !strings.Contains(logBuf.String(), `"route":"GET /ui/feed"`) {
+		t.Fatalf("fragment poll missing from access log: %s", logBuf.String())
+	}
+
+	// Full-page feed loads stay traced.
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ui/feed?tail=50", nil))
+	if spans := exporter.GetSpans(); len(spans) != 1 {
+		t.Fatalf("got %d spans for full feed page, want 1", len(spans))
 	}
 }
 
