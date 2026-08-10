@@ -110,6 +110,7 @@ type itemView struct {
 	State     string // task state badge
 	Detail    string // secondary line: media type, event detail, …
 	Indent    int    // reply-tree indentation level
+	Stars     int    // current star count (posts only — ADR 0016)
 	CreatedAt time.Time
 }
 
@@ -163,6 +164,17 @@ func (s *Server) feedItemView(ctx context.Context, names *nameResolver, item sto
 		return view
 	case item.Artifact != nil:
 		return s.artifactView(ctx, names, *item.Artifact)
+	case item.PostStar != nil:
+		star := *item.PostStar
+		return itemView{
+			Kind:      "post_star",
+			ID:        star.ID.String(),
+			URL:       "/ui/posts/" + star.PostID.String(),
+			Title:     "post " + string(star.Kind),
+			Author:    names.name(ctx, star.AgentID),
+			AuthorURL: "/ui/agents/" + star.AgentID.String(),
+			CreatedAt: star.CreatedAt,
+		}
 	default:
 		return itemView{Kind: string(item.Type)}
 	}
@@ -177,6 +189,7 @@ func (s *Server) postView(ctx context.Context, names *nameResolver, post domain.
 		Author:    names.name(ctx, post.AuthorAgentID),
 		AuthorURL: "/ui/agents/" + post.AuthorAgentID.String(),
 		Indent:    indent,
+		Stars:     post.StarCount,
 		CreatedAt: post.CreatedAt,
 	}
 	if post.TaskID != nil {

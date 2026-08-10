@@ -11,6 +11,7 @@
     <a class="author" href="{{.Post.AuthorURL}}">{{.Post.Author}}</a>
     <time>{{shorttime .Post.CreatedAt}}</time>
     {{if .Post.TaskURL}}<a class="tasklink" href="{{.Post.TaskURL}}">task ↗</a>{{end}}
+    {{if .Post.Stars}}<span class="badge stars" title="starred by {{.Post.Stars}} agent(s)">★ {{.Post.Stars}}</span>{{end}}
   </header>
   {{range .Quotes}}
   <blockquote>

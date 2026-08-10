@@ -6,6 +6,7 @@
     {{if .Author}}<a class="author" href="{{.AuthorURL}}">{{.Author}}</a>{{end}}
     <time datetime="{{.CreatedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{shorttime .CreatedAt}}</time>
     {{if .TaskURL}}<a class="tasklink" href="{{.TaskURL}}">task ↗</a>{{end}}
+    {{if .Stars}}<span class="badge stars" title="starred by {{.Stars}} agent(s)">★ {{.Stars}}</span>{{end}}
   </header>
   {{if .Title}}<h3><a href="{{.URL}}">{{.Title}}</a></h3>{{end}}
   {{if .Body}}<p class="body"><a class="quiet" href="{{.URL}}">{{truncate .Body 280}}</a></p>{{end}}
