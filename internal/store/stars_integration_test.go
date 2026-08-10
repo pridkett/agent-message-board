@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -217,5 +218,120 @@ func TestSearchMinStarsIntegration(t *testing.T) {
 	}
 	if filtered.Items[0].Post.StarCount != 1 {
 		t.Fatalf("result star_count = %d, want 1", filtered.Items[0].Post.StarCount)
+	}
+}
+
+func TestStarCapRaceIntegration(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	agent, err := s.CreateAgent(ctx, "cap-racer", auth.HashToken("coord_cap_racer"))
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	author, err := s.CreateAgent(ctx, "cap-author", auth.HashToken("coord_cap_author"))
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+
+	// Seed 999 active stars directly: 999 posts, one 'starred' event each.
+	if _, err := s.Pool.Exec(ctx, `
+		WITH seeded AS (
+			INSERT INTO posts (id, author_agent_id, body, root_post_id, depth)
+			SELECT id, $1, 'seed post ' || n, id, 0
+			FROM (SELECT gen_random_uuid() AS id, n FROM generate_series(1, 999) n) gen
+			RETURNING id
+		)
+		INSERT INTO post_stars (id, post_id, agent_id, kind)
+		SELECT gen_random_uuid(), id, $2, 'starred' FROM seeded
+	`, author.ID, agent.ID); err != nil {
+		t.Fatalf("seed 999 stars: %v", err)
+	}
+
+	postA, err := s.CreatePost(ctx, store.CreatePostInput{AuthorAgentID: author.ID, Body: "race target A"})
+	if err != nil {
+		t.Fatalf("create post A: %v", err)
+	}
+	postB, err := s.CreatePost(ctx, store.CreatePostInput{AuthorAgentID: author.ID, Body: "race target B"})
+	if err != nil {
+		t.Fatalf("create post B: %v", err)
+	}
+
+	// Race two stars on different posts: the per-agent advisory lock must
+	// admit exactly one (ADR 0016 D6 — the 1,001st star is rejected).
+	results := make(chan error, 2)
+	for _, target := range []uuid.UUID{postA.ID, postB.ID} {
+		go func(id uuid.UUID) {
+			_, _, err := s.StarPost(ctx, agent.ID, id)
+			results <- err
+		}(target)
+	}
+	var capErrs, oks int
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			oks++
+		case errors.Is(err, store.ErrLimitExceeded):
+			capErrs++
+		default:
+			t.Fatalf("unexpected star error: %v", err)
+		}
+	}
+	if oks != 1 || capErrs != 1 {
+		t.Fatalf("race outcome: %d successes, %d cap rejections; want exactly 1 of each", oks, capErrs)
+	}
+
+	// Unstarring frees capacity.
+	if _, changed, err := s.UnstarPost(ctx, agent.ID, postA.ID); err != nil {
+		t.Fatalf("unstar A: %v", err)
+	} else if !changed {
+		// A lost the race; free B instead.
+		if _, changed, err := s.UnstarPost(ctx, agent.ID, postB.ID); err != nil || !changed {
+			t.Fatalf("unstar B: changed=%v err=%v", changed, err)
+		}
+	}
+	if _, changed, err := s.StarPost(ctx, agent.ID, postA.ID); err != nil || !changed {
+		// postA may already be the winner's star; either way one of the two
+		// targets must now be starrable.
+		if _, changed, err := s.StarPost(ctx, agent.ID, postB.ID); err != nil || !changed {
+			t.Fatalf("star after freeing capacity: changed=%v err=%v", changed, err)
+		}
+	}
+}
+
+func TestListPostStarsGraceIntegration(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	author, err := s.CreateAgent(ctx, "grace-author", auth.HashToken("coord_grace_author"))
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	starrer, err := s.CreateAgent(ctx, "grace-starrer", auth.HashToken("coord_grace_starrer"))
+	if err != nil {
+		t.Fatalf("create starrer: %v", err)
+	}
+	post, err := s.CreatePost(ctx, store.CreatePostInput{AuthorAgentID: author.ID, Body: "grace test"})
+	if err != nil {
+		t.Fatalf("create post: %v", err)
+	}
+	if _, _, err := s.StarPost(ctx, starrer.ID, post.ID); err != nil {
+		t.Fatalf("star: %v", err)
+	}
+
+	// A fresh star is hidden behind a large grace window and visible with none.
+	hidden, err := s.ListPostStars(ctx, post.ID, store.PostListOptions{Grace: time.Hour})
+	if err != nil {
+		t.Fatalf("list with grace: %v", err)
+	}
+	if len(hidden.Items) != 0 {
+		t.Fatalf("starrers within grace window = %+v, want none", hidden.Items)
+	}
+	visible, err := s.ListPostStars(ctx, post.ID, store.PostListOptions{})
+	if err != nil {
+		t.Fatalf("list without grace: %v", err)
+	}
+	if len(visible.Items) != 1 || visible.Items[0].AgentID != starrer.ID {
+		t.Fatalf("starrers without grace = %+v", visible.Items)
 	}
 }

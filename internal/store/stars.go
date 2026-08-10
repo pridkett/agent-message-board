@@ -60,10 +60,17 @@ func (s *Store) setStar(ctx context.Context, agentID, postID uuid.UUID, kind dom
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Locking the post row serializes concurrent star writes for the same
-	// post, keeping duplicate consecutive events rare (harmless either way:
-	// latest-event-wins derivation ignores them — ADR 0016 D3).
-	if _, err := postByIDForUpdate(ctx, tx, postID); err != nil {
+	// A per-agent transaction-scoped advisory lock serializes ALL of this
+	// agent's star writes: it closes the cross-post cap race (two concurrent
+	// stars on different posts both reading active=999) and prevents
+	// duplicate consecutive events for the same (post, agent). Deliberately
+	// NOT a lock on the post row — FOR UPDATE there would conflict with the
+	// FOR KEY SHARE locks that replies, quotes, and artifacts take when
+	// inserting FK references to the post.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('post_stars:' || $1::text, 0))`, agentID); err != nil {
+		return StarStatus{}, false, fmt.Errorf("store: acquire star lock: %w", err)
+	}
+	if _, err := postByID(ctx, tx, postID); err != nil {
 		return StarStatus{}, false, err
 	}
 
@@ -135,19 +142,23 @@ func (s *Store) ListPostStars(ctx context.Context, postID uuid.UUID, opts PostLi
 		return PostStarrerPage{}, err
 	}
 	limit := postLimit(opts.Limit)
+	// The GRACE watermark (ADR 0005) makes the no-skip guarantee hold on its
+	// own: without it, cursor pagination would depend on star writes being
+	// serialized elsewhere.
 	rows, err := s.Pool.Query(ctx, `
 		SELECT agent_id, created_at, seq
 		FROM (
 			SELECT DISTINCT ON (agent_id) agent_id, kind, created_at, seq
 			FROM post_stars
 			WHERE post_id = $1
+				AND created_at <= now() - $2::interval
 			ORDER BY agent_id, seq DESC
 		) latest
 		WHERE latest.kind = 'starred'
-			AND latest.seq > $2
+			AND latest.seq > $3
 		ORDER BY latest.seq ASC
-		LIMIT $3
-	`, postID, opts.Cursor.Seq, limit+1)
+		LIMIT $4
+	`, postID, opts.Grace, opts.Cursor.Seq, limit+1)
 	if err != nil {
 		return PostStarrerPage{}, fmt.Errorf("store: list post stars: %w", err)
 	}

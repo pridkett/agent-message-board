@@ -18,7 +18,8 @@ CREATE TABLE post_stars (
 
 -- Serves the latest-event-wins predicate and the star_count lateral aggregate.
 CREATE INDEX post_stars_post_agent_seq_idx ON post_stars (post_id, agent_id, seq DESC);
--- Active-star cap check and per-agent activity.
+-- Per-agent activity ordering. (Replaced by (agent_id, post_id, seq DESC) in
+-- 00003: this ordering cannot serve the DISTINCT ON cap check.)
 CREATE INDEX post_stars_agent_seq_idx ON post_stars (agent_id, seq DESC);
 
 -- +goose Down
