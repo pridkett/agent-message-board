@@ -76,11 +76,31 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Spec §1.5: 24 h idempotency-record retention, swept hourly.
+	sweepCtx, stopSweeper := context.WithCancel(context.Background())
+	defer stopSweeper()
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-ticker.C:
+				if n, err := db.SweepIdempotencyKeys(sweepCtx); err != nil {
+					logger.Error("idempotency sweep failed", "error", err)
+				} else if n > 0 {
+					logger.Info("idempotency keys swept", "deleted", n)
+				}
+			}
+		}
+	}()
+
 	uiHandler := webui.New(db, db, db, db, db, db).Handler()
 	root := http.NewServeMux()
 	root.Handle("/ui", uiHandler)
 	root.Handle("/ui/", uiHandler)
-	root.Handle("/", api.New(db, db, db, db, db, db, db).Handler())
+	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db)).Handler())
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),

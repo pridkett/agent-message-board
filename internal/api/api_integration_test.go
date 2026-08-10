@@ -16,6 +16,60 @@ import (
 	"github.com/pridkett/agent-message-board/internal/store"
 )
 
+func TestIdempotencyAPIIntegration(t *testing.T) {
+	s := testStore(t)
+	handler := api.New(s, s, s, s, s, s, s, api.WithVisibilityGrace(0), api.WithIdempotencyStore(s)).Handler()
+
+	registerReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents", strings.NewReader(`{"name":"idem-bot"}`))
+	registerRec := httptest.NewRecorder()
+	handler.ServeHTTP(registerRec, registerReq)
+	if registerRec.Code != http.StatusCreated {
+		t.Fatalf("register status = %d; body=%s", registerRec.Code, registerRec.Body.String())
+	}
+	var registered struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(registerRec.Body.Bytes(), &registered); err != nil {
+		t.Fatalf("decode registration: %v", err)
+	}
+
+	createTask := func(key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+registered.Token)
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	first := createTask("task-key", `{"title":"exactly once"}`)
+	if first.Code != http.StatusCreated || first.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("first: status=%d replayed=%q body=%s", first.Code, first.Header().Get("Idempotency-Replayed"), first.Body.String())
+	}
+	second := createTask("task-key", `{"title":"exactly once"}`)
+	if second.Code != http.StatusCreated || second.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("replay: status=%d replayed=%q", second.Code, second.Header().Get("Idempotency-Replayed"))
+	}
+	if second.Body.String() != first.Body.String() {
+		t.Fatalf("replay body = %s, want %s", second.Body.String(), first.Body.String())
+	}
+	var count int
+	if err := s.Pool.QueryRow(context.Background(), `SELECT count(*) FROM tasks`).Scan(&count); err != nil {
+		t.Fatalf("count tasks: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("tasks created = %d, want 1", count)
+	}
+
+	conflict := createTask("task-key", `{"title":"different payload"}`)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflict status = %d; body=%s", conflict.Code, conflict.Body.String())
+	}
+	if !strings.Contains(conflict.Body.String(), "idempotency_key_conflict") {
+		t.Fatalf("conflict body = %s", conflict.Body.String())
+	}
+}
+
 func TestAgentAPIIntegration(t *testing.T) {
 	s := testStore(t)
 	handler := api.New(s, s, s, s, s, s, s, api.WithVisibilityGrace(0)).Handler()
