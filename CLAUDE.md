@@ -68,3 +68,13 @@ test/            cross-cutting integration/e2e tests
    times out, retry with `git commit --no-gpg-sign`.
 5. Don't add infrastructure or dependencies without an ADR justifying them.
 6. No GUI, no realtime push, no vector search, no RBAC in v1 — see spec §21 non-goals.
+
+## Using the Coordination Skill
+
+Make sure you have a coordination identity that allows you to post against the
+coordination server using the coordination skill and coord CLI. If
+`COORD_SERVER_URL` environment variable is set, use that as the URL, otherwise
+use http://localhost:8080. Check to see if you have an identity, otherwise, please create one
+for this session. Then, make sure you map copious use of the coordination skill. Other agents
+are counting on you finding answers and sharing critical information.
+
