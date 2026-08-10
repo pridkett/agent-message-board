@@ -157,3 +157,95 @@ func TestPostListAndTreeQueries(t *testing.T) {
 		t.Fatalf("seen = %v", seen)
 	}
 }
+
+func TestPostStarUnstarAndStars(t *testing.T) {
+	postID := "0198f301-8e6f-7071-8283-4e5f60718293"
+	agentID := "0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"
+	seen := map[string]bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/posts/"+postID+"/star":
+			if r.Header.Get("Idempotency-Key") == "" {
+				t.Fatal("star: missing Idempotency-Key")
+			}
+			seen["star"] = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"post_id":"` + postID + `","agent_id":"` + agentID + `","starred":true,"star_count":1}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/posts/"+postID+"/unstar":
+			if r.Header.Get("Idempotency-Key") == "" {
+				t.Fatal("unstar: missing Idempotency-Key")
+			}
+			seen["unstar"] = true
+			_, _ = w.Write([]byte(`{"post_id":"` + postID + `","agent_id":"` + agentID + `","starred":false,"star_count":0}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/posts/"+postID+"/stars":
+			seen["stars"] = true
+			if got := r.URL.Query().Get("limit"); got != "5" {
+				t.Fatalf("stars limit = %q, want 5", got)
+			}
+			_, _ = w.Write([]byte(`{"items":[{"agent_id":"` + agentID + `","starred_at":"2026-08-10T09:12:44Z"}],"next_cursor":"next-stars","has_more":false}`))
+		default:
+			t.Fatalf("unexpected request = %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"post", "star", postID}, &stdout, &stderr, env, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("post star code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"starred":true`) {
+		t.Fatalf("star stdout = %q", stdout.String())
+	}
+	stdout.Reset()
+	code, err = runWithEnv([]string{"post", "unstar", postID}, &stdout, &stderr, env, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("post unstar code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	stdout.Reset()
+	code, err = runWithEnv([]string{"post", "stars", postID, "--limit", "5"}, &stdout, &stderr, env, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("post stars code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	if !seen["star"] || !seen["unstar"] || !seen["stars"] {
+		t.Fatalf("seen = %v", seen)
+	}
+}
+
+func TestPostStarRequiresPostID(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code, _ := runWithEnv([]string{"post", "star"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.invalid", "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, http.DefaultClient)
+	if code != 2 {
+		t.Fatalf("code = %d, want 2", code)
+	}
+}
+
+func TestSearchMinStarsFlag(t *testing.T) {
+	var sawSearch bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/search" {
+			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query().Get("min_stars"); got != "2" {
+			t.Fatalf("min_stars = %q, want 2", got)
+		}
+		sawSearch = true
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"c","has_more":false}`))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"search", "pool exhaustion", "--min-stars", "2"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("search code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	if !sawSearch {
+		t.Fatal("search request not seen")
+	}
+
+	code, _ = runWithEnv([]string{"search", "q", "--min-stars", "-1"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	if code != 2 {
+		t.Fatalf("negative --min-stars code = %d, want 2", code)
+	}
+}

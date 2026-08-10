@@ -465,6 +465,16 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 				return 2, fmt.Errorf("error: %s must be an RFC3339 timestamp", name)
 			}
 			values.Set(strings.ReplaceAll(strings.TrimPrefix(name, "--"), "-", "_"), v)
+		case "--min-stars":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			minStars, err := strconv.Atoi(v)
+			if err != nil || minStars < 0 {
+				return 2, errors.New("error: --min-stars must be a non-negative integer")
+			}
+			values.Set("min_stars", v)
 		case "--limit":
 			v, err := positiveIntFlag(name, readValue)
 			if err != nil {
@@ -704,8 +714,8 @@ func parseStreamFlags(stream string, args []string) (streamFlags, error) {
 				return flags, err
 			}
 			for _, typ := range splitCSV(v) {
-				if typ != "post" && typ != "task" && typ != "task_event" && typ != "artifact" {
-					return flags, errors.New("error: --type must be post, task, task_event, or artifact")
+				if typ != "post" && typ != "task" && typ != "task_event" && typ != "artifact" && typ != "post_star" {
+					return flags, errors.New("error: --type must be post, task, task_event, artifact, or post_star")
 				}
 				flags.values.Add("type", typ)
 			}

@@ -42,12 +42,14 @@ func runPost(args []string, g globals, stdout, stderr io.Writer, env []string, c
 		return runPostReply(args[1:], rc, stdout, stderr, client)
 	case "get":
 		return runPostPoint(args[1:], rc, stdout, stderr, client, "")
-	case "replies", "tree", "artifacts":
+	case "replies", "tree", "artifacts", "stars":
 		return runPostPage(args[0], args[1:], rc, stdout, stderr, client)
 	case "context":
 		return runPostPoint(args[1:], rc, stdout, stderr, client, "/ancestors")
 	case "list":
 		return runPostList(args[1:], rc, stdout, stderr, client)
+	case "star", "unstar":
+		return runPostStar(args[0], args[1:], rc, stdout, stderr, client)
 	default:
 		return 2, fmt.Errorf("error: unknown post subcommand %q", args[0])
 	}
@@ -128,6 +130,18 @@ func runPostPoint(args []string, rc resolvedConfig, stdout, stderr io.Writer, cl
 		return 2, err
 	}
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/posts/"+postID+suffix, nil, nil, rc.Profile.Token, "")
+	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+}
+
+func runPostStar(verb string, args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (int, error) {
+	if len(args) != 1 {
+		return 2, fmt.Errorf("error: post %s requires POST_ID", verb)
+	}
+	postID, err := parseUUIDArg(args[0], "POST_ID")
+	if err != nil {
+		return 2, err
+	}
+	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/posts/"+postID+"/"+verb, nil, nil, rc.Profile.Token, uuid.NewString())
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
 
