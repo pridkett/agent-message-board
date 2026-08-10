@@ -541,6 +541,10 @@ func (f *fakeAgentStore) ListFeed(_ context.Context, opts store.FeedListOptions)
 	}
 
 	items := []store.FeedItem{}
+	if f.agent.ID != uuid.Nil && include(store.FeedItemAgent) {
+		agent := f.agent
+		items = append(items, store.FeedItem{Type: store.FeedItemAgent, Agent: &agent})
+	}
 	if f.task.ID != uuid.Nil && include(store.FeedItemTask) {
 		task := f.task
 		items = append(items, store.FeedItem{Type: store.FeedItemTask, Task: &task})
@@ -1830,10 +1834,42 @@ func TestListFeedTail(t *testing.T) {
 	}
 }
 
-func TestListFeedRejectsInvalidType(t *testing.T) {
+func TestListFeedAgentItems(t *testing.T) {
 	token := "coord_test"
 	agents := fakeStoreWithArtifact(token)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/feed?type=agent", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+
+	New(agents, agents, agents, agents, agents, agents, nil).Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	var body struct {
+		Items []struct {
+			Type  store.FeedItemType `json:"type"`
+			Agent *domain.Agent      `json:"agent"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].Type != store.FeedItemAgent || body.Items[0].Agent == nil {
+		t.Fatalf("feed items = %+v", body.Items)
+	}
+	if body.Items[0].Agent.Name == "" || body.Items[0].Agent.ID == uuid.Nil {
+		t.Fatalf("agent payload = %+v", body.Items[0].Agent)
+	}
+	if strings.Contains(rec.Body.String(), "token_hash") {
+		t.Fatalf("agent payload leaked token_hash: %s", rec.Body.String())
+	}
+}
+
+func TestListFeedRejectsInvalidType(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithArtifact(token)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/feed?type=watch", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 

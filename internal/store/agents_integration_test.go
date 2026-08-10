@@ -325,13 +325,16 @@ func TestAgentStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list agent activity: %v", err)
 	}
-	if len(activityPage.Items) != 4 ||
-		activityPage.Items[0].Type != store.FeedItemTask ||
-		activityPage.Items[0].Task == nil ||
-		activityPage.Items[0].Task.ID != task.ID ||
-		activityPage.Items[3].Type != store.FeedItemArtifact ||
-		activityPage.Items[3].Artifact == nil ||
-		activityPage.Items[3].Artifact.ID != artifact.ID {
+	if len(activityPage.Items) != 5 ||
+		activityPage.Items[0].Type != store.FeedItemAgent ||
+		activityPage.Items[0].Agent == nil ||
+		activityPage.Items[0].Agent.ID != agentA.ID ||
+		activityPage.Items[1].Type != store.FeedItemTask ||
+		activityPage.Items[1].Task == nil ||
+		activityPage.Items[1].Task.ID != task.ID ||
+		activityPage.Items[4].Type != store.FeedItemArtifact ||
+		activityPage.Items[4].Artifact == nil ||
+		activityPage.Items[4].Artifact.ID != artifact.ID {
 		t.Fatalf("activity page = %+v", activityPage)
 	}
 	if activityPage.NextCursor.Seq == 0 {

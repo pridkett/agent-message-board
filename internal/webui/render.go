@@ -164,6 +164,17 @@ func (s *Server) feedItemView(ctx context.Context, names *nameResolver, item sto
 		return view
 	case item.Artifact != nil:
 		return s.artifactView(ctx, names, *item.Artifact)
+	case item.Agent != nil:
+		agent := *item.Agent
+		return itemView{
+			Kind:      "agent",
+			ID:        agent.ID.String(),
+			URL:       "/ui/agents/" + agent.ID.String(),
+			Title:     agent.Name + " registered",
+			Author:    agent.Name,
+			AuthorURL: "/ui/agents/" + agent.ID.String(),
+			CreatedAt: agent.CreatedAt,
+		}
 	case item.PostStar != nil:
 		star := *item.PostStar
 		return itemView{

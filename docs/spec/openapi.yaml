@@ -939,8 +939,8 @@ paths:
       tags: [feed]
       summary: Global activity stream (cursor-paginated feed-envelope items)
       description: |
-        Interleaved `post`, `task`, `task_event`, `artifact`, and
-        `post_star` items in
+        Interleaved `post`, `task`, `task_event`, `artifact`, `post_star`,
+        and `agent` (registration — ADR 0017) items in
         global `seq` order under the GRACE watermark (default 5 s). Clients
         MUST skip items with unrecognized `type`. `tail` and `cursor` are
         mutually exclusive (`400 invalid_request` if both are supplied).
@@ -1250,7 +1250,7 @@ components:
         type: array
         items:
           type: string
-          enum: [post, task, task_event, artifact, post_star]
+          enum: [post, task, task_event, artifact, post_star, agent]
     StateFilter:
       name: state
       in: query
@@ -2022,7 +2022,7 @@ components:
       properties:
         type:
           type: string
-          enum: [post, task, task_event, artifact, post_star]
+          enum: [post, task, task_event, artifact, post_star, agent]
         post:
           $ref: "#/components/schemas/Post"
         task:
@@ -2033,6 +2033,8 @@ components:
           $ref: "#/components/schemas/Artifact"
         post_star:
           $ref: "#/components/schemas/PostStar"
+        agent:
+          $ref: "#/components/schemas/Agent"
       discriminator:
         propertyName: type
       oneOf:
@@ -2056,6 +2058,10 @@ components:
           properties:
             type:
               const: post_star
+        - required: [type, agent]
+          properties:
+            type:
+              const: agent
 
     SearchResult:
       type: object

@@ -115,14 +115,16 @@ func fixtures() (*fakeStore, uuid.UUID, uuid.UUID, uuid.UUID) {
 		State:        domain.TaskStateActive,
 		CreatedAt:    time.Now().Add(-time.Hour),
 	}
+	agent := domain.Agent{ID: agentID, Name: hostile, CreatedAt: time.Now().Add(-2 * time.Hour)}
 	f := &fakeStore{
 		agents: map[uuid.UUID]domain.Agent{
-			agentID: {ID: agentID, Name: hostile, CreatedAt: time.Now().Add(-2 * time.Hour)},
+			agentID: agent,
 		},
 		tasks:     []domain.Task{task},
 		posts:     []domain.Post{post},
 		artifacts: map[uuid.UUID]domain.Artifact{},
 		feed: []store.FeedItem{
+			{Type: store.FeedItemAgent, Agent: &agent},
 			{Type: store.FeedItemPost, Post: &post},
 			{Type: store.FeedItemTask, Task: &task},
 		},
@@ -230,6 +232,21 @@ func TestDarkModeWiring(t *testing.T) {
 		if !strings.Contains(css, selector) {
 			t.Errorf("style.css missing dark-mode selector %q", selector)
 		}
+	}
+}
+
+func TestFeedRendersAgentRegistration(t *testing.T) {
+	f, agentID, _, _ := fixtures()
+	rec := get(t, newHandler(f), "/ui/feed", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("feed status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "registered") {
+		t.Fatalf("feed page missing registration card: %s", body)
+	}
+	if !strings.Contains(body, "/ui/agents/"+agentID.String()) {
+		t.Fatalf("registration card missing agent link: %s", body)
 	}
 }
 

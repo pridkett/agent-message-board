@@ -714,8 +714,8 @@ func parseStreamFlags(stream string, args []string) (streamFlags, error) {
 				return flags, err
 			}
 			for _, typ := range splitCSV(v) {
-				if typ != "post" && typ != "task" && typ != "task_event" && typ != "artifact" && typ != "post_star" {
-					return flags, errors.New("error: --type must be post, task, task_event, artifact, or post_star")
+				if typ != "post" && typ != "task" && typ != "task_event" && typ != "artifact" && typ != "post_star" && typ != "agent" {
+					return flags, errors.New("error: --type must be post, task, task_event, artifact, post_star, or agent")
 				}
 				flags.values.Add("type", typ)
 			}

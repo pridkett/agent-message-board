@@ -394,6 +394,7 @@ type feedItemResponse struct {
 	TaskEvent *domain.TaskEvent  `json:"task_event,omitempty"`
 	Artifact  *artifactResponse  `json:"artifact,omitempty"`
 	PostStar  *domain.PostStar   `json:"post_star,omitempty"`
+	Agent     *domain.Agent      `json:"agent,omitempty"`
 }
 
 type searchItemResponse struct {
@@ -2039,7 +2040,7 @@ func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListO
 	types := []store.FeedItemType{}
 	for _, value := range values["type"] {
 		typ := store.FeedItemType(value)
-		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact && typ != store.FeedItemPostStar {
+		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact && typ != store.FeedItemPostStar && typ != store.FeedItemAgent {
 			return store.FeedListOptions{}, requestOptionError{Message: "invalid type filter", Field: "type"}
 		}
 		types = append(types, typ)
@@ -2337,6 +2338,7 @@ func feedItemToResponse(item store.FeedItem) feedItemResponse {
 		Task:      item.Task,
 		TaskEvent: item.TaskEvent,
 		PostStar:  item.PostStar,
+		Agent:     item.Agent,
 	}
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)

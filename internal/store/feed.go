@@ -20,6 +20,7 @@ const (
 	FeedItemTaskEvent FeedItemType = "task_event"
 	FeedItemArtifact  FeedItemType = "artifact"
 	FeedItemPostStar  FeedItemType = "post_star"
+	FeedItemAgent     FeedItemType = "agent"
 )
 
 // FeedListOptions controls cursor-paginated global feed listing.
@@ -39,6 +40,7 @@ type FeedItem struct {
 	TaskEvent *domain.TaskEvent
 	Artifact  *domain.Artifact
 	PostStar  *domain.PostStar
+	Agent     *domain.Agent
 }
 
 // FeedPage is one cursor-paginated global feed page.
@@ -143,6 +145,9 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	if typeAllowed[FeedItemPostStar] {
 		selects = append(selects, `SELECT 'post_star' AS item_type, id, seq, created_at FROM post_stars`)
 	}
+	if typeAllowed[FeedItemAgent] {
+		selects = append(selects, `SELECT 'agent' AS item_type, id, seq, created_at FROM agents`)
+	}
 
 	order := "ASC"
 	cursorClause := "TRUE"
@@ -213,6 +218,12 @@ func (s *Store) queryAgentActivityRows(ctx context.Context, agentID uuid.UUID, o
 			SELECT 'post_star' AS item_type, id, seq, created_at
 			FROM post_stars
 			WHERE agent_id = $1
+
+			UNION ALL
+
+			SELECT 'agent' AS item_type, id, seq, created_at
+			FROM agents
+			WHERE id = $1
 		)
 		SELECT item_type, id, seq
 		FROM feed_items
@@ -466,6 +477,12 @@ func (s *Store) hydrateFeedItem(ctx context.Context, row feedRow) (FeedItem, err
 			return FeedItem{}, err
 		}
 		return FeedItem{Type: row.Type, PostStar: &star}, nil
+	case FeedItemAgent:
+		agent, err := s.AgentByID(ctx, row.ID)
+		if err != nil {
+			return FeedItem{}, err
+		}
+		return FeedItem{Type: row.Type, Agent: &agent}, nil
 	default:
 		return FeedItem{}, fmt.Errorf("store: unknown feed item type %q", row.Type)
 	}
@@ -482,7 +499,7 @@ func taskEventByID(ctx context.Context, q taskTx, id uuid.UUID) (domain.TaskEven
 
 func feedTypes(types []FeedItemType) []FeedItemType {
 	if len(types) == 0 {
-		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact, FeedItemPostStar}
+		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact, FeedItemPostStar, FeedItemAgent}
 	}
 	return types
 }

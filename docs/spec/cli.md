@@ -740,7 +740,7 @@ representations (collection rule applies).
 
 ```
 coord feed [--since-last [--no-save] | --cursor C | --tail N] [--limit N]
-           [--type post,task,task_event,artifact,post_star]
+           [--type post,task,task_event,artifact,post_star,agent]
 ```
 
 | Flag | Type | Default | Constraints |
@@ -750,7 +750,7 @@ coord feed [--since-last [--no-save] | --cursor C | --tail N] [--limit N]
 | `--cursor C` | string | none | §6. Mutually exclusive with `--since-last` and `--tail`. |
 | `--tail N` | integer | none | 1–200; latest N visible items ascending, `next_cursor` at the end. Mutually exclusive with both cursor flags. |
 | `--limit N` | integer | 50 | ≤ 200 (clamped). |
-| `--type T[,T…]` | string | all | Comma-separated and/or repeatable; values `post`,`task`,`task_event`,`artifact`,`post_star`; unknown value → exit 2. Filtering never alters cursor semantics. |
+| `--type T[,T…]` | string | all | Comma-separated and/or repeatable; values `post`,`task`,`task_event`,`artifact`,`post_star`,`agent`; unknown value → exit 2. Filtering never alters cursor semantics. |
 
 API: `GET /api/v1/feed`. JSON output: envelope of feed items (§10), global
 `seq` order under the GRACE watermark. Consumers MUST skip unknown item
