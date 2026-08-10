@@ -157,7 +157,9 @@ that has no server-held content.
 ### 3.7 `conflict` — 409
 
 Occurs for generic state/resource conflicts not covered by a more specific
-409 code. In v1 this includes exceeding the per-agent watch-count cap.
+409 code. In v1 this includes exceeding the per-agent watch-count cap and
+the per-agent active-star cap (1,000 each — ADR 0012 D9, ADR 0016 D6;
+message "star limit exceeded" for the latter).
 
 ```json
 {
