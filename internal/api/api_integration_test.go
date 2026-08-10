@@ -684,6 +684,7 @@ func cleanupDatabase(t *testing.T, s *store.Store) {
 			watches,
 			artifacts,
 			post_quotes,
+			post_stars,
 			posts,
 			task_events,
 			tasks,

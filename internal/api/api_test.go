@@ -31,6 +31,9 @@ type fakeAgentStore struct {
 	artifacts  []domain.Artifact
 	watch      domain.Watch
 	watches    []domain.Watch
+
+	starred      map[uuid.UUID]map[uuid.UUID]bool
+	starLimitHit bool
 }
 
 func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
@@ -296,6 +299,44 @@ func (f *fakeAgentStore) ListPostAncestors(_ context.Context, id uuid.UUID) ([]d
 		post = parent
 	}
 	return ancestors, nil
+}
+
+func (f *fakeAgentStore) StarPost(_ context.Context, agentID, postID uuid.UUID) (store.StarStatus, bool, error) {
+	if _, ok := f.findPost(postID); !ok {
+		return store.StarStatus{}, false, store.ErrNotFound
+	}
+	if f.starLimitHit {
+		return store.StarStatus{}, false, store.ErrLimitExceeded
+	}
+	if f.starred == nil {
+		f.starred = map[uuid.UUID]map[uuid.UUID]bool{}
+	}
+	if f.starred[postID] == nil {
+		f.starred[postID] = map[uuid.UUID]bool{}
+	}
+	changed := !f.starred[postID][agentID]
+	f.starred[postID][agentID] = true
+	return store.StarStatus{PostID: postID, AgentID: agentID, Starred: true, StarCount: len(f.starred[postID])}, changed, nil
+}
+
+func (f *fakeAgentStore) UnstarPost(_ context.Context, agentID, postID uuid.UUID) (store.StarStatus, bool, error) {
+	if _, ok := f.findPost(postID); !ok {
+		return store.StarStatus{}, false, store.ErrNotFound
+	}
+	changed := f.starred[postID][agentID]
+	delete(f.starred[postID], agentID)
+	return store.StarStatus{PostID: postID, AgentID: agentID, Starred: false, StarCount: len(f.starred[postID])}, changed, nil
+}
+
+func (f *fakeAgentStore) ListPostStars(_ context.Context, postID uuid.UUID, _ store.PostListOptions) (store.PostStarrerPage, error) {
+	if _, ok := f.findPost(postID); !ok {
+		return store.PostStarrerPage{}, store.ErrNotFound
+	}
+	items := []store.PostStarrer{}
+	for agentID := range f.starred[postID] {
+		items = append(items, store.PostStarrer{AgentID: agentID, StarredAt: time.Date(2026, 8, 10, 9, 0, 0, 0, time.UTC)})
+	}
+	return store.PostStarrerPage{Items: items, NextCursor: store.Cursor{Stream: "post_stars:" + postID.String()}}, nil
 }
 
 func (f *fakeAgentStore) findPost(id uuid.UUID) (domain.Post, bool) {
@@ -2315,5 +2356,102 @@ func assertErrorCode(t *testing.T, body []byte, want string) {
 	}
 	if envelope.Error.Code != want {
 		t.Fatalf("error code = %q, want %q; body=%s", envelope.Error.Code, want, string(body))
+	}
+}
+
+func TestStarUnstarPost(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	postPath := "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182"
+	handler := New(agents, agents, agents, agents, agents, agents, nil).Handler()
+
+	do := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := do(postPath + "/star")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("star status = %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	var status store.StarStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode star response: %v", err)
+	}
+	if !status.Starred || status.StarCount != 1 {
+		t.Fatalf("status = %+v", status)
+	}
+
+	if rec = do(postPath + "/star"); rec.Code != http.StatusOK {
+		t.Fatalf("re-star status = %d, want 200 no-op; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = do(postPath + "/unstar"); rec.Code != http.StatusCreated {
+		t.Fatalf("unstar status = %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = do(postPath + "/unstar"); rec.Code != http.StatusOK {
+		t.Fatalf("re-unstar status = %d, want 200 no-op; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec = do("/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607199/star"); rec.Code != http.StatusNotFound {
+		t.Fatalf("star missing post status = %d, want 404", rec.Code)
+	}
+
+	agents.starLimitHit = true
+	if rec = do(postPath + "/star"); rec.Code != http.StatusConflict {
+		t.Fatalf("capped star status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestListPostStars(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	postPath := "/api/v1/posts/0198f300-7d5e-7f60-b172-3d4e5f607182"
+	handler := New(agents, agents, agents, agents, agents, agents, nil).Handler()
+
+	star := httptest.NewRequest(http.MethodPost, postPath+"/star", nil)
+	star.Header.Set("Authorization", "Bearer "+token)
+	handler.ServeHTTP(httptest.NewRecorder(), star)
+
+	req := httptest.NewRequest(http.MethodGet, postPath+"/stars", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stars status = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []store.PostStarrer `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode stars response: %v", err)
+	}
+	if len(body.Items) != 1 || body.Items[0].AgentID != agents.agent.ID {
+		t.Fatalf("items = %+v", body.Items)
+	}
+}
+
+func TestSearchMinStarsValidation(t *testing.T) {
+	token := "coord_test"
+	agents := fakeStoreWithPostTree(token)
+	handler := New(agents, agents, agents, agents, agents, agents, nil).Handler()
+
+	get := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := get("/api/v1/search?q=x&min_stars=abc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("garbage min_stars status = %d, want 400", rec.Code)
+	}
+	if rec := get("/api/v1/search?q=x&min_stars=-1"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("negative min_stars status = %d, want 400", rec.Code)
+	}
+	if rec := get("/api/v1/search?q=x&min_stars=2&type=task"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("min_stars without post type status = %d, want 400", rec.Code)
 	}
 }

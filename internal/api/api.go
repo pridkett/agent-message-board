@@ -62,6 +62,9 @@ type PostStore interface {
 	ListPostReplies(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
 	ListPostTree(ctx context.Context, opts store.PostListOptions) (store.PostPage, error)
 	ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.Post, error)
+	StarPost(ctx context.Context, agentID, postID uuid.UUID) (store.StarStatus, bool, error)
+	UnstarPost(ctx context.Context, agentID, postID uuid.UUID) (store.StarStatus, bool, error)
+	ListPostStars(ctx context.Context, postID uuid.UUID, opts store.PostListOptions) (store.PostStarrerPage, error)
 }
 
 // ArtifactStore is the persistence surface required by artifact API endpoints.
@@ -160,6 +163,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/posts/{id}/tree", s.handleListPostTree)
 	mux.HandleFunc("GET /api/v1/posts/{id}/ancestors", s.handleListPostAncestors)
 	mux.HandleFunc("GET /api/v1/posts/{id}/artifacts", s.handleListPostArtifacts)
+	mux.HandleFunc("POST /api/v1/posts/{id}/star", s.handleStarPost)
+	mux.HandleFunc("POST /api/v1/posts/{id}/unstar", s.handleUnstarPost)
+	mux.HandleFunc("GET /api/v1/posts/{id}/stars", s.handleListPostStars)
 	mux.HandleFunc("POST /api/v1/artifacts", s.handleCreateArtifact)
 	mux.HandleFunc("GET /api/v1/artifacts", s.handleListArtifacts)
 	mux.HandleFunc("GET /api/v1/artifacts/{id}", s.handleGetArtifact)
@@ -387,6 +393,7 @@ type feedItemResponse struct {
 	Task      *domain.Task       `json:"task,omitempty"`
 	TaskEvent *domain.TaskEvent  `json:"task_event,omitempty"`
 	Artifact  *artifactResponse  `json:"artifact,omitempty"`
+	PostStar  *domain.PostStar   `json:"post_star,omitempty"`
 }
 
 type searchItemResponse struct {
@@ -787,6 +794,75 @@ func (s *Server) handleListPostArtifacts(w http.ResponseWriter, r *http.Request)
 		}
 		writeArtifactPage(w, page)
 	}
+}
+
+func (s *Server) handleStarPost(w http.ResponseWriter, r *http.Request) {
+	agent, postID, ok := s.authenticatedPostRequest(w, r)
+	if !ok {
+		return
+	}
+	status, changed, err := s.posts.StarPost(r.Context(), agent.ID, postID)
+	if err != nil {
+		writeStarError(w, err, postID)
+		return
+	}
+	writeStarStatus(w, status, changed)
+}
+
+func (s *Server) handleUnstarPost(w http.ResponseWriter, r *http.Request) {
+	agent, postID, ok := s.authenticatedPostRequest(w, r)
+	if !ok {
+		return
+	}
+	status, changed, err := s.posts.UnstarPost(r.Context(), agent.ID, postID)
+	if err != nil {
+		writeStarError(w, err, postID)
+		return
+	}
+	writeStarStatus(w, status, changed)
+}
+
+func (s *Server) handleListPostStars(w http.ResponseWriter, r *http.Request) {
+	_, postID, ok := s.authenticatedPostRequest(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePagination(r, "post_stars:"+postID.String(), map[string]bool{"limit": true, "cursor": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	page, err := s.posts.ListPostStars(r.Context(), postID, store.PostListOptions{
+		PostID: postID,
+		Limit:  limit,
+		Cursor: cursor,
+		Grace:  s.grace,
+	})
+	if err != nil {
+		writeStarError(w, err, postID)
+		return
+	}
+	writePage(w, page.Items, page.NextCursor, page.HasMore)
+}
+
+func writeStarStatus(w http.ResponseWriter, status store.StarStatus, changed bool) {
+	code := http.StatusOK
+	if changed {
+		code = http.StatusCreated
+	}
+	writeJSON(w, code, status)
+}
+
+func writeStarError(w http.ResponseWriter, err error, postID uuid.UUID) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "post not found", map[string]any{"post_id": postID.String()})
+		return
+	}
+	if errors.Is(err, store.ErrLimitExceeded) {
+		writeError(w, http.StatusConflict, "conflict", "star limit exceeded", map[string]any{"limit": 1000})
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 }
 
 func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1963,7 +2039,7 @@ func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListO
 	types := []store.FeedItemType{}
 	for _, value := range values["type"] {
 		typ := store.FeedItemType(value)
-		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact {
+		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact && typ != store.FeedItemPostStar {
 			return store.FeedListOptions{}, requestOptionError{Message: "invalid type filter", Field: "type"}
 		}
 		types = append(types, typ)
@@ -1981,7 +2057,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		switch key {
-		case "q", "type", "author", "task", "state", "created_after", "created_before", "limit", "cursor":
+		case "q", "type", "author", "task", "state", "created_after", "created_before", "min_stars", "limit", "cursor":
 		default:
 			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
@@ -2070,7 +2146,24 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		return store.SearchListOptions{}, err
 	}
 
-	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore)
+	minStars := 0
+	if minStarsValues := values["min_stars"]; len(minStarsValues) > 0 {
+		if len(minStarsValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "min_stars filter may appear only once", Field: "min_stars"}
+		}
+		parsedMinStars, err := strconv.Atoi(minStarsValues[0])
+		if err != nil || parsedMinStars < 0 {
+			return store.SearchListOptions{}, requestOptionError{Message: "min_stars must be a non-negative integer", Field: "min_stars"}
+		}
+		// Only posts have stars (ADR 0016 D5): a positive filter combined with
+		// an explicit type list that excludes posts can never match anything.
+		if parsedMinStars > 0 && len(typeAllowed) > 0 && !typeAllowed[store.SearchItemPost] {
+			return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "min_stars filter requires post results", Field: "min_stars"}
+		}
+		minStars = parsedMinStars
+	}
+
+	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore, minStars)
 	cursorValue := ""
 	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
 		if len(cursorValues) > 1 {
@@ -2098,6 +2191,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		State:         state,
 		CreatedAfter:  createdAfter,
 		CreatedBefore: createdBefore,
+		MinStars:      minStars,
 	}, nil
 }
 
@@ -2116,7 +2210,7 @@ func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time) string {
+func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int) string {
 	typeStrings := make([]string, len(types))
 	for i, typ := range types {
 		typeStrings[i] = string(typ)
@@ -2130,9 +2224,11 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task 
 		State         string   `json:"state,omitempty"`
 		CreatedAfter  string   `json:"created_after,omitempty"`
 		CreatedBefore string   `json:"created_before,omitempty"`
+		MinStars      int      `json:"min_stars,omitempty"`
 	}{
-		Query: query,
-		Types: typeStrings,
+		Query:    query,
+		Types:    typeStrings,
+		MinStars: minStars,
 	}
 	if author != nil {
 		payload.Author = author.String()
@@ -2240,6 +2336,7 @@ func feedItemToResponse(item store.FeedItem) feedItemResponse {
 		Post:      item.Post,
 		Task:      item.Task,
 		TaskEvent: item.TaskEvent,
+		PostStar:  item.PostStar,
 	}
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)
