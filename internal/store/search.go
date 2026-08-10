@@ -33,6 +33,10 @@ type SearchListOptions struct {
 	State         *domain.TaskState
 	CreatedAfter  *time.Time
 	CreatedBefore *time.Time
+	// MinStars > 0 restricts results to posts with at least that many current
+	// stars; non-post result types are excluded since only posts have stars
+	// (ADR 0016 D5).
+	MinStars int
 }
 
 // SearchItem is one canonical payload in a search result page.
@@ -116,6 +120,13 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		createdBefore,
 		limit,
 		offset,
+		opts.MinStars,
+	}
+
+	// Only posts have stars: a positive min_stars filter excludes every other
+	// result type (ADR 0016 D5).
+	if opts.MinStars > 0 {
+		typeAllowed = map[SearchItemType]bool{SearchItemPost: typeAllowed[SearchItemPost]}
 	}
 
 	var selects []string
@@ -128,7 +139,8 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($2::uuid IS NULL OR posts.author_agent_id = $2)
 				AND ($3::uuid IS NULL OR posts.task_id = $3)
 				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
-				AND ($6::timestamptz IS NULL OR posts.created_at < $6)`)
+				AND ($6::timestamptz IS NULL OR posts.created_at < $6)
+				AND ($9::int <= 0 OR `+starCountExpr("posts")+` >= $9)`)
 	}
 	if typeAllowed[SearchItemTask] {
 		selects = append(selects, `
@@ -169,9 +181,18 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		return []searchRow{}, nil
 	}
 
+	// The dead `typed` CTE anchors an explicit type for every parameter:
+	// depending on the requested types, some branches (and their $n
+	// references) are omitted, and Postgres cannot Parse a statement with an
+	// unreferenced, untyped parameter ("could not determine data type").
 	rows, err := s.Pool.Query(ctx, `
 		WITH query AS (
 			SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+		),
+		typed AS (
+			SELECT $2::uuid AS author, $3::uuid AS task, $4::text AS state,
+				$5::timestamptz AS created_after, $6::timestamptz AS created_before,
+				$9::int AS min_stars
 		),
 		search_items AS (
 			`+strings.Join(selects, "\nUNION ALL\n")+`
