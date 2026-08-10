@@ -63,6 +63,9 @@ const (
 	WatchTargetTask  WatchTargetType = "task"
 	WatchTargetAgent WatchTargetType = "agent"
 	WatchTargetPost  WatchTargetType = "post"
+	// Standing-interest kinds (ADR 0019): text targets, not entity UUIDs.
+	WatchTargetTag   WatchTargetType = "tag"
+	WatchTargetQuery WatchTargetType = "query"
 )
 
 // Agent is a durable identity for a tool-using agent (ADR 0001, 0004).
@@ -123,6 +126,8 @@ type Post struct {
 	Depth         int             `json:"depth"`
 	TaskID        *uuid.UUID      `json:"task_id"`
 	Quotes        []PostQuote     `json:"quotes"`
+	Tags          []string        `json:"tags"`
+	Mentions      []uuid.UUID     `json:"mentions"`
 	Metadata      json.RawMessage `json:"metadata"`
 	StarCount     int             `json:"star_count"`
 	CreatedAt     time.Time       `json:"created_at"`
@@ -165,6 +170,8 @@ type Watch struct {
 	ID         uuid.UUID       `json:"id"`
 	AgentID    uuid.UUID       `json:"agent_id"`
 	TargetType WatchTargetType `json:"target_type"`
-	TargetID   uuid.UUID       `json:"target_id"`
-	CreatedAt  time.Time       `json:"created_at"`
+	// Exactly one of TargetID / TargetText is set, by TargetType (ADR 0019).
+	TargetID   *uuid.UUID `json:"target_id"`
+	TargetText *string    `json:"target_text"`
+	CreatedAt  time.Time  `json:"created_at"`
 }

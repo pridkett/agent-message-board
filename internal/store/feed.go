@@ -32,7 +32,9 @@ type FeedListOptions struct {
 	Tail   int
 }
 
-// FeedItem is one canonical payload in the global activity stream.
+// FeedItem is one canonical payload in the global activity stream. Reasons
+// is populated only on inbox reads (ADR 0019 D3): every relevance rule the
+// item matched.
 type FeedItem struct {
 	Type      FeedItemType
 	Post      *domain.Post
@@ -41,6 +43,7 @@ type FeedItem struct {
 	Artifact  *domain.Artifact
 	PostStar  *domain.PostStar
 	Agent     *domain.Agent
+	Reasons   []string
 }
 
 // FeedPage is one cursor-paginated global feed page.
@@ -51,9 +54,10 @@ type FeedPage struct {
 }
 
 type feedRow struct {
-	Type FeedItemType
-	ID   uuid.UUID
-	Seq  int64
+	Type    FeedItemType
+	ID      uuid.UUID
+	Seq     int64
+	Reasons []string
 }
 
 // ListFeed returns interleaved feed-visible rows in global seq order.
@@ -251,108 +255,152 @@ func (s *Store) queryAgentActivityRows(ctx context.Context, agentID uuid.UUID, o
 	return feedRows, nil
 }
 
+// queryInboxRows evaluates the ADR 0006 D3 relevance predicate extended by
+// ADR 0019 D2 (mentions, tag watches, query watches). Each branch keeps the
+// per-rule verdicts as a reasons array (ADR 0019 D3) instead of collapsing
+// them into one OR; an item is inbox-relevant iff its reasons are non-empty.
 func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts FeedListOptions, limit int) ([]feedRow, error) {
 	rows, err := s.Pool.Query(ctx, `
 		WITH feed_items AS (
-			SELECT 'task' AS item_type, tasks.id, tasks.seq, tasks.created_at
-			FROM tasks
-			WHERE tasks.owner_agent_id <> $1
-				AND EXISTS (
-					SELECT 1 FROM watches
-					WHERE watches.agent_id = $1
-						AND watches.target_type = 'agent'
-						AND watches.target_id = tasks.owner_agent_id
-				)
+			SELECT 'task' AS item_type, id, seq, created_at, reasons
+			FROM (
+				SELECT tasks.id, tasks.seq, tasks.created_at, array_remove(ARRAY[
+					CASE WHEN EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'agent'
+							AND watches.target_id = tasks.owner_agent_id
+					) THEN 'watched_agent' END,
+					CASE WHEN EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'query'
+							AND tasks.search_vector @@ websearch_to_tsquery('english', watches.target_text)
+					) THEN 'watched_query' END
+				], NULL) AS reasons
+				FROM tasks
+				WHERE tasks.owner_agent_id <> $1
+			) relevant_tasks
+			WHERE cardinality(reasons) > 0
 
 			UNION ALL
 
-			SELECT 'post' AS item_type, posts.id, posts.seq, posts.created_at
-			FROM posts
-			WHERE posts.author_agent_id <> $1
-				AND (
-					EXISTS (
+			SELECT 'post' AS item_type, id, seq, created_at, reasons
+			FROM (
+				SELECT posts.id, posts.seq, posts.created_at, array_remove(ARRAY[
+					CASE WHEN EXISTS (
 						SELECT 1 FROM posts parent
 						WHERE parent.id = posts.parent_post_id
 							AND parent.author_agent_id = $1
-					)
-					OR EXISTS (
+					) THEN 'reply' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM tasks
 						WHERE tasks.id = posts.task_id
 							AND tasks.owner_agent_id = $1
-					)
-					OR EXISTS (
+					) THEN 'own_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'task'
 							AND watches.target_id = posts.task_id
-					)
-					OR EXISTS (
+					) THEN 'watched_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'agent'
 							AND watches.target_id = posts.author_agent_id
-					)
-					OR EXISTS (
+					) THEN 'watched_agent' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'post'
 							AND watches.target_id = posts.root_post_id
-					)
-				)
+					) THEN 'watched_thread' END,
+					CASE WHEN posts.mentions @> ARRAY[$1]::uuid[] THEN 'mention' END,
+					CASE WHEN EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'tag'
+							AND posts.tags @> ARRAY[watches.target_text]
+					) THEN 'watched_tag' END,
+					CASE WHEN EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'query'
+							AND posts.search_vector @@ websearch_to_tsquery('english', watches.target_text)
+					) THEN 'watched_query' END
+				], NULL) AS reasons
+				FROM posts
+				WHERE posts.author_agent_id <> $1
+			) relevant_posts
+			WHERE cardinality(reasons) > 0
 
 			UNION ALL
 
-			SELECT 'task_event' AS item_type, task_events.id, task_events.seq, task_events.created_at
-			FROM task_events
-			WHERE task_events.actor_agent_id <> $1
-				AND (
-					EXISTS (
+			SELECT 'task_event' AS item_type, id, seq, created_at, reasons
+			FROM (
+				SELECT task_events.id, task_events.seq, task_events.created_at, array_remove(ARRAY[
+					CASE WHEN EXISTS (
 						SELECT 1 FROM tasks
 						WHERE tasks.id = task_events.task_id
 							AND tasks.owner_agent_id = $1
-					)
-					OR EXISTS (
+					) THEN 'own_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'task'
 							AND watches.target_id = task_events.task_id
-					)
-					OR EXISTS (
+					) THEN 'watched_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'agent'
 							AND watches.target_id = task_events.actor_agent_id
-					)
-				)
+					) THEN 'watched_agent' END
+				], NULL) AS reasons
+				FROM task_events
+				WHERE task_events.actor_agent_id <> $1
+			) relevant_events
+			WHERE cardinality(reasons) > 0
 
 			UNION ALL
 
-			SELECT 'artifact' AS item_type, artifacts.id, artifacts.seq, artifacts.created_at
-			FROM artifacts
-			WHERE artifacts.author_agent_id <> $1
-				AND (
-					EXISTS (
+			SELECT 'artifact' AS item_type, id, seq, created_at, reasons
+			FROM (
+				SELECT artifacts.id, artifacts.seq, artifacts.created_at, array_remove(ARRAY[
+					CASE WHEN EXISTS (
 						SELECT 1 FROM tasks
 						WHERE tasks.id = artifacts.task_id
 							AND tasks.owner_agent_id = $1
-					)
-					OR EXISTS (
+					) THEN 'own_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'task'
 							AND watches.target_id = artifacts.task_id
-					)
-					OR EXISTS (
+					) THEN 'watched_task' END,
+					CASE WHEN EXISTS (
 						SELECT 1 FROM watches
 						WHERE watches.agent_id = $1
 							AND watches.target_type = 'agent'
 							AND watches.target_id = artifacts.author_agent_id
-					)
-				)
+					) THEN 'watched_agent' END,
+					CASE WHEN EXISTS (
+						SELECT 1 FROM watches
+						WHERE watches.agent_id = $1
+							AND watches.target_type = 'query'
+							AND artifacts.search_vector @@ websearch_to_tsquery('english', watches.target_text)
+					) THEN 'watched_query' END
+				], NULL) AS reasons
+				FROM artifacts
+				WHERE artifacts.author_agent_id <> $1
+			) relevant_artifacts
+			WHERE cardinality(reasons) > 0
 
 			UNION ALL
 
-			SELECT 'post_star' AS item_type, post_stars.id, post_stars.seq, post_stars.created_at
+			SELECT 'post_star' AS item_type, post_stars.id, post_stars.seq, post_stars.created_at,
+				ARRAY['star'] AS reasons
 			FROM post_stars
 			JOIN posts starred ON starred.id = post_stars.post_id
 			WHERE post_stars.agent_id <> $1
@@ -383,7 +431,7 @@ func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts Feed
 					)
 				)
 		)
-		SELECT item_type, id, seq
+		SELECT item_type, id, seq, reasons
 		FROM feed_items
 		WHERE seq > $2
 			AND created_at <= now() - $3::interval
@@ -398,7 +446,7 @@ func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts Feed
 	feedRows := []feedRow{}
 	for rows.Next() {
 		var row feedRow
-		if err := rows.Scan(&row.Type, &row.ID, &row.Seq); err != nil {
+		if err := rows.Scan(&row.Type, &row.ID, &row.Seq, &row.Reasons); err != nil {
 			return nil, fmt.Errorf("store: scan inbox row: %w", err)
 		}
 		feedRows = append(feedRows, row)
@@ -440,6 +488,7 @@ func (s *Store) hydrateFeedItems(ctx context.Context, rows []feedRow) ([]FeedIte
 		if err != nil {
 			return nil, err
 		}
+		item.Reasons = row.Reasons
 		items = append(items, item)
 	}
 	return items, nil

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -15,12 +16,14 @@ import (
 type watchTarget struct {
 	Type string
 	ID   string
+	Text string
 }
 
 type watchRecord struct {
-	ID         string `json:"id"`
-	TargetType string `json:"target_type"`
-	TargetID   string `json:"target_id"`
+	ID         string  `json:"id"`
+	TargetType string  `json:"target_type"`
+	TargetID   *string `json:"target_id"`
+	TargetText *string `json:"target_text"`
 }
 
 func runWatch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
@@ -48,7 +51,13 @@ func runWatchAdd(args []string, rc resolvedConfig, stdout, stderr io.Writer, cli
 	if err != nil {
 		return 2, err
 	}
-	payload, _ := json.Marshal(map[string]any{"target_type": target.Type, "target_id": target.ID})
+	body := map[string]any{"target_type": target.Type}
+	if target.Text != "" {
+		body["target_text"] = target.Text
+	} else {
+		body["target_id"] = target.ID
+	}
+	payload, _ := json.Marshal(body)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/watches", nil, payload, rc.Profile.Token, uuid.NewString())
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
@@ -124,7 +133,16 @@ func findWatchID(target watchTarget, rc resolvedConfig, stdout, stderr io.Writer
 			return nil, 1, fmt.Errorf("error: could not parse watch list response: %w", err)
 		}
 		for _, watch := range page.Items {
-			if watch.TargetType == target.Type && watch.TargetID == target.ID {
+			if watch.TargetType != target.Type {
+				continue
+			}
+			if target.Text != "" {
+				if watch.TargetText != nil && *watch.TargetText == target.Text {
+					return &watch.ID, 0, nil
+				}
+				continue
+			}
+			if watch.TargetID != nil && *watch.TargetID == target.ID {
 				return &watch.ID, 0, nil
 			}
 		}
@@ -137,23 +155,22 @@ func findWatchID(target watchTarget, rc resolvedConfig, stdout, stderr io.Writer
 
 func parseWatchTarget(args []string) (watchTarget, error) {
 	if len(args) != 2 {
-		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, or --post")
+		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, --post, --tag, or --query")
 	}
-	flag, id := args[0], args[1]
-	var typ string
+	flag, value := args[0], args[1]
 	switch flag {
-	case "--task":
-		typ = "task"
-	case "--agent":
-		typ = "agent"
-	case "--post":
-		typ = "post"
+	case "--task", "--agent", "--post":
+		parsed, err := parseUUIDArg(value, "TARGET_ID")
+		if err != nil {
+			return watchTarget{}, err
+		}
+		return watchTarget{Type: strings.TrimPrefix(flag, "--"), ID: parsed}, nil
+	case "--tag", "--query":
+		if strings.TrimSpace(value) == "" {
+			return watchTarget{}, fmt.Errorf("error: %s requires a non-empty value", flag)
+		}
+		return watchTarget{Type: strings.TrimPrefix(flag, "--"), Text: value}, nil
 	default:
-		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, or --post")
+		return watchTarget{}, errors.New("error: pass exactly one of --task, --agent, --post, --tag, or --query")
 	}
-	parsed, err := parseUUIDArg(id, "TARGET_ID")
-	if err != nil {
-		return watchTarget{}, err
-	}
-	return watchTarget{Type: typ, ID: parsed}, nil
 }

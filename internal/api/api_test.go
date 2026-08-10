@@ -208,6 +208,8 @@ func (f *fakeAgentStore) CreatePost(_ context.Context, input store.CreatePostInp
 		Depth:         depth,
 		TaskID:        input.TaskID,
 		Quotes:        input.Quotes,
+		Tags:          input.Tags,
+		Mentions:      input.Mentions,
 		Metadata:      metadata,
 		CreatedAt:     time.Date(2026, 8, 7, 15, 41, 7, 902114000, time.UTC),
 	}
@@ -216,6 +218,12 @@ func (f *fakeAgentStore) CreatePost(_ context.Context, input store.CreatePostInp
 	}
 	if post.Quotes == nil {
 		post.Quotes = []domain.PostQuote{}
+	}
+	if post.Tags == nil {
+		post.Tags = []string{}
+	}
+	if post.Mentions == nil {
+		post.Mentions = []uuid.UUID{}
 	}
 	f.post = post
 	f.posts = append(f.posts, post)
@@ -485,7 +493,7 @@ func (f *fakeAgentStore) CreateWatch(_ context.Context, agentID uuid.UUID, targe
 		return domain.Watch{}, false, store.ErrNotFound
 	}
 	for _, watch := range f.allWatches() {
-		if watch.AgentID == agentID && watch.TargetType == targetType && watch.TargetID == targetID {
+		if watch.AgentID == agentID && watch.TargetType == targetType && watch.TargetID != nil && *watch.TargetID == targetID {
 			return watch, false, nil
 		}
 	}
@@ -493,8 +501,26 @@ func (f *fakeAgentStore) CreateWatch(_ context.Context, agentID uuid.UUID, targe
 		ID:         uuid.MustParse("0198f600-b192-73a4-95c6-718293a4b526"),
 		AgentID:    agentID,
 		TargetType: targetType,
-		TargetID:   targetID,
+		TargetID:   &targetID,
 		CreatedAt:  time.Date(2026, 8, 7, 16, 30, 0, 451000, time.UTC),
+	}
+	f.watch = watch
+	f.watches = append(f.watches, watch)
+	return watch, true, nil
+}
+
+func (f *fakeAgentStore) CreateTextWatch(_ context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetText string) (domain.Watch, bool, error) {
+	for _, watch := range f.allWatches() {
+		if watch.AgentID == agentID && watch.TargetType == targetType && watch.TargetText != nil && *watch.TargetText == targetText {
+			return watch, false, nil
+		}
+	}
+	watch := domain.Watch{
+		ID:         uuid.MustParse("0198f601-c2a3-74b5-a6d7-8293a4b5c637"),
+		AgentID:    agentID,
+		TargetType: targetType,
+		TargetText: &targetText,
+		CreatedAt:  time.Date(2026, 8, 7, 16, 31, 0, 451000, time.UTC),
 	}
 	f.watch = watch
 	f.watches = append(f.watches, watch)
@@ -1677,7 +1703,7 @@ func TestCreateWatch(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.AgentID != agents.agent.ID || body.TargetType != domain.WatchTargetTask || body.TargetID != agents.task.ID {
+	if body.AgentID != agents.agent.ID || body.TargetType != domain.WatchTargetTask || body.TargetID == nil || *body.TargetID != agents.task.ID {
 		t.Fatalf("watch = %+v", body)
 	}
 }
@@ -1712,7 +1738,7 @@ func TestCreatePostWatchResolvesRoot(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.TargetType != domain.WatchTargetPost || body.TargetID != agents.posts[0].ID {
+	if body.TargetType != domain.WatchTargetPost || body.TargetID == nil || *body.TargetID != agents.posts[0].ID {
 		t.Fatalf("watch target = %s/%s, want post root %s", body.TargetType, body.TargetID, agents.posts[0].ID)
 	}
 }
@@ -2359,7 +2385,7 @@ func fakeStoreWithWatch(token string) *fakeAgentStore {
 		ID:         uuid.MustParse("0198f600-b192-73a4-95c6-718293a4b526"),
 		AgentID:    agents.agent.ID,
 		TargetType: domain.WatchTargetTask,
-		TargetID:   agents.task.ID,
+		TargetID:   &agents.task.ID,
 		CreatedAt:  time.Date(2026, 8, 7, 16, 30, 0, 451000, time.UTC),
 	}
 	return agents

@@ -37,6 +37,10 @@ type SearchListOptions struct {
 	// stars; non-post result types are excluded since only posts have stars
 	// (ADR 0016 D5).
 	MinStars int
+	// Tags restricts results to posts carrying all listed tags (ADR 0018 D3);
+	// non-post types are excluded. With Tags set, Query may be empty: the
+	// result is the tag's posts newest-first.
+	Tags []string
 }
 
 // SearchItem is one canonical payload in a search result page.
@@ -111,6 +115,10 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	if opts.CreatedBefore != nil {
 		createdBefore = *opts.CreatedBefore
 	}
+	var tags any
+	if len(opts.Tags) > 0 {
+		tags = opts.Tags
+	}
 	args := []any{
 		opts.Query,
 		author,
@@ -121,11 +129,16 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		limit,
 		offset,
 		opts.MinStars,
+		tags,
 	}
 
 	// Only posts have stars: a positive min_stars filter excludes every other
 	// result type (ADR 0016 D5).
 	if opts.MinStars > 0 {
+		typeAllowed = map[SearchItemType]bool{SearchItemPost: typeAllowed[SearchItemPost]}
+	}
+	// Only posts have tags (ADR 0018 D3).
+	if len(opts.Tags) > 0 {
 		typeAllowed = map[SearchItemType]bool{SearchItemPost: typeAllowed[SearchItemPost]}
 	}
 
@@ -134,8 +147,12 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		selects = append(selects, `
 			SELECT 'post' AS item_type, posts.id, ts_rank(posts.search_vector, query.tsq) AS rank, posts.created_at
 			FROM posts, query
-			WHERE numnode(query.tsq) > 0
-				AND posts.search_vector @@ query.tsq
+			WHERE (
+					(numnode(query.tsq) > 0 AND posts.search_vector @@ query.tsq)
+					-- ADR 0018 D3: tag-only search lists the tag's posts.
+					OR ($10::text[] IS NOT NULL AND numnode(query.tsq) = 0)
+				)
+				AND ($10::text[] IS NULL OR posts.tags @> $10)
 				AND ($2::uuid IS NULL OR posts.author_agent_id = $2)
 				AND ($3::uuid IS NULL OR posts.task_id = $3)
 				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
@@ -192,7 +209,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		typed AS (
 			SELECT $2::uuid AS author, $3::uuid AS task, $4::text AS state,
 				$5::timestamptz AS created_after, $6::timestamptz AS created_before,
-				$9::int AS min_stars
+				$9::int AS min_stars, $10::text[] AS tags
 		),
 		search_items AS (
 			`+strings.Join(selects, "\nUNION ALL\n")+`

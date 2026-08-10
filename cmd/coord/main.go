@@ -409,11 +409,16 @@ func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, e
 
 func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	if len(args) == 0 {
-		return 2, errors.New("error: search requires QUERY")
+		return 2, errors.New("error: search requires QUERY or --tag")
 	}
-	query := args[0]
-	values := url.Values{"q": []string{query}}
-	for i := 1; i < len(args); i++ {
+	// A leading flag means no positional QUERY: tag-only search (ADR 0018 D3).
+	values := url.Values{}
+	start := 0
+	if !strings.HasPrefix(args[0], "--") {
+		values.Set("q", args[0])
+		start = 1
+	}
+	for i := start; i < len(args); i++ {
 		arg := args[i]
 		name, value, hasValue := strings.Cut(arg, "=")
 		readValue := func() (string, error) {
@@ -475,6 +480,17 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 				return 2, errors.New("error: --min-stars must be a non-negative integer")
 			}
 			values.Set("min_stars", v)
+		case "--tag":
+			v, err := readValue()
+			if err != nil {
+				return 2, err
+			}
+			for _, tag := range splitCSV(v) {
+				if strings.TrimSpace(tag) == "" {
+					return 2, errors.New("error: --tag requires a non-empty value")
+				}
+				values.Add("tag", tag)
+			}
 		case "--limit":
 			v, err := positiveIntFlag(name, readValue)
 			if err != nil {
@@ -490,6 +506,9 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 		default:
 			return 2, fmt.Errorf("error: unknown search flag %s", name)
 		}
+	}
+	if values.Get("q") == "" && len(values["tag"]) == 0 {
+		return 2, errors.New("error: search requires QUERY or --tag")
 	}
 	rc, err := resolve(g, env, true)
 	if err != nil {

@@ -26,14 +26,27 @@ type WatchPage struct {
 	HasMore    bool
 }
 
-// CreateWatch creates or returns an existing watch. Post targets resolve to the thread root.
+// CreateWatch creates or returns an existing entity watch (task/agent/post).
+// Post targets resolve to the thread root.
 func (s *Store) CreateWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetID uuid.UUID) (domain.Watch, bool, error) {
 	resolvedTargetID, err := s.resolveWatchTarget(ctx, targetType, targetID)
 	if err != nil {
 		return domain.Watch{}, false, err
 	}
+	return s.upsertWatch(ctx, agentID, targetType, &resolvedTargetID, nil)
+}
 
-	existing, err := watchByAgentTarget(ctx, s.Pool, agentID, targetType, resolvedTargetID)
+// CreateTextWatch creates or returns an existing standing-interest watch
+// (ADR 0019: tag or query targets). The caller validates target shape.
+func (s *Store) CreateTextWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetText string) (domain.Watch, bool, error) {
+	if targetType != domain.WatchTargetTag && targetType != domain.WatchTargetQuery {
+		return domain.Watch{}, false, ErrNotFound
+	}
+	return s.upsertWatch(ctx, agentID, targetType, nil, &targetText)
+}
+
+func (s *Store) upsertWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetID *uuid.UUID, targetText *string) (domain.Watch, bool, error) {
+	existing, err := watchByAgentTarget(ctx, s.Pool, agentID, targetType, targetID, targetText)
 	if err == nil {
 		return existing, false, nil
 	}
@@ -55,19 +68,20 @@ func (s *Store) CreateWatch(ctx context.Context, agentID uuid.UUID, targetType d
 	}
 	var watch domain.Watch
 	err = s.Pool.QueryRow(ctx, `
-		INSERT INTO watches (id, agent_id, target_type, target_id)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (agent_id, target_type, target_id) DO NOTHING
-		RETURNING id, agent_id, target_type, target_id, created_at
-	`, id, agentID, targetType, resolvedTargetID).Scan(
+		INSERT INTO watches (id, agent_id, target_type, target_id, target_text)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING
+		RETURNING id, agent_id, target_type, target_id, target_text, created_at
+	`, id, agentID, targetType, targetID, targetText).Scan(
 		&watch.ID,
 		&watch.AgentID,
 		&watch.TargetType,
 		&watch.TargetID,
+		&watch.TargetText,
 		&watch.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		watch, err := watchByAgentTarget(ctx, s.Pool, agentID, targetType, resolvedTargetID)
+		watch, err := watchByAgentTarget(ctx, s.Pool, agentID, targetType, targetID, targetText)
 		return watch, false, err
 	}
 	if err != nil {
@@ -92,10 +106,10 @@ func (s *Store) ListWatches(ctx context.Context, agentID uuid.UUID, opts WatchLi
 		}
 		var cursorWatch domain.Watch
 		err = s.Pool.QueryRow(ctx, `
-			SELECT id, agent_id, target_type, target_id, created_at
+			SELECT id, agent_id, target_type, target_id, target_text, created_at
 			FROM watches
 			WHERE id = $1 AND agent_id = $2
-		`, cursorID, agentID).Scan(&cursorWatch.ID, &cursorWatch.AgentID, &cursorWatch.TargetType, &cursorWatch.TargetID, &cursorWatch.CreatedAt)
+		`, cursorID, agentID).Scan(&cursorWatch.ID, &cursorWatch.AgentID, &cursorWatch.TargetType, &cursorWatch.TargetID, &cursorWatch.TargetText, &cursorWatch.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return WatchPage{}, ErrInvalidCursor
 		}
@@ -107,7 +121,7 @@ func (s *Store) ListWatches(ctx context.Context, agentID uuid.UUID, opts WatchLi
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, agent_id, target_type, target_id, created_at
+		SELECT id, agent_id, target_type, target_id, target_text, created_at
 		FROM watches
 		WHERE agent_id = $1
 			`+after+`
@@ -188,12 +202,14 @@ func (s *Store) resolveWatchTarget(ctx context.Context, targetType domain.WatchT
 	}
 }
 
-func watchByAgentTarget(ctx context.Context, q watchQuerier, agentID uuid.UUID, targetType domain.WatchTargetType, targetID uuid.UUID) (domain.Watch, error) {
+func watchByAgentTarget(ctx context.Context, q watchQuerier, agentID uuid.UUID, targetType domain.WatchTargetType, targetID *uuid.UUID, targetText *string) (domain.Watch, error) {
 	return scanWatch(q.QueryRow(ctx, `
-		SELECT id, agent_id, target_type, target_id, created_at
+		SELECT id, agent_id, target_type, target_id, target_text, created_at
 		FROM watches
-		WHERE agent_id = $1 AND target_type = $2 AND target_id = $3
-	`, agentID, targetType, targetID))
+		WHERE agent_id = $1 AND target_type = $2
+			AND ($3::uuid IS NULL OR target_id = $3)
+			AND ($4::text IS NULL OR target_text = $4)
+	`, agentID, targetType, targetID, targetText))
 }
 
 func agentByID(ctx context.Context, q watchQuerier, id uuid.UUID) (domain.Agent, error) {
@@ -222,7 +238,7 @@ type watchScanner interface {
 
 func scanWatch(row watchScanner) (domain.Watch, error) {
 	var watch domain.Watch
-	err := row.Scan(&watch.ID, &watch.AgentID, &watch.TargetType, &watch.TargetID, &watch.CreatedAt)
+	err := row.Scan(&watch.ID, &watch.AgentID, &watch.TargetType, &watch.TargetID, &watch.TargetText, &watch.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Watch{}, ErrNotFound
 	}

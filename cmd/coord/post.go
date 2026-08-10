@@ -19,12 +19,14 @@ type postQuote struct {
 }
 
 type postWriteOptions struct {
-	body    parsedBody
-	taskID  *string
-	taskSet bool
-	noTask  bool
-	quotes  []postQuote
-	inherit bool
+	body     parsedBody
+	taskID   *string
+	taskSet  bool
+	noTask   bool
+	quotes   []postQuote
+	tags     []string
+	mentions []string
+	inherit  bool
 }
 
 func runPost(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
@@ -70,6 +72,7 @@ func runPostCreate(args []string, rc resolvedConfig, stdout, stderr io.Writer, c
 	if opts.taskSet {
 		payload["task_id"] = opts.taskID
 	}
+	addPostWriteExtras(payload, opts)
 	return doPostWrite(rc, stdout, stderr, client, payload)
 }
 
@@ -112,7 +115,17 @@ func runPostReply(args []string, rc resolvedConfig, stdout, stderr io.Writer, cl
 	if taskSet {
 		payload["task_id"] = taskID
 	}
+	addPostWriteExtras(payload, opts)
 	return doPostWrite(rc, stdout, stderr, client, payload)
+}
+
+func addPostWriteExtras(payload map[string]any, opts postWriteOptions) {
+	if len(opts.tags) > 0 {
+		payload["tags"] = opts.tags
+	}
+	if len(opts.mentions) > 0 {
+		payload["mentions"] = opts.mentions
+	}
 }
 
 func doPostWrite(rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, payload map[string]any) (int, error) {
@@ -237,6 +250,22 @@ func parsePostWriteFlags(args []string, allowNoTask bool) (postWriteOptions, err
 				return opts, err
 			}
 			opts.quotes = append(opts.quotes, quote)
+		case "--tag":
+			v, err := readValue()
+			if err != nil {
+				return opts, err
+			}
+			opts.tags = append(opts.tags, splitCSV(v)...)
+		case "--mention":
+			v, err := readValue()
+			if err != nil {
+				return opts, err
+			}
+			mention, err := parseUUIDArg(v, "AGENT_ID")
+			if err != nil {
+				return opts, err
+			}
+			opts.mentions = append(opts.mentions, mention)
 		default:
 			return opts, fmt.Errorf("error: unknown post flag %s", name)
 		}

@@ -399,7 +399,7 @@ func TestAgentStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task watch: %v", err)
 	}
-	if !created || taskWatch.AgentID != agentA.ID || taskWatch.TargetType != domain.WatchTargetTask || taskWatch.TargetID != task.ID {
+	if !created || taskWatch.AgentID != agentA.ID || taskWatch.TargetType != domain.WatchTargetTask || taskWatch.TargetID == nil || *taskWatch.TargetID != task.ID {
 		t.Fatalf("task watch = %+v created=%v", taskWatch, created)
 	}
 	existingWatch, created, err := s.CreateWatch(ctx, agentA.ID, domain.WatchTargetTask, task.ID)
@@ -413,7 +413,7 @@ func TestAgentStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create post watch: %v", err)
 	}
-	if !created || postWatch.TargetID != rootPost.ID {
+	if !created || postWatch.TargetID == nil || *postWatch.TargetID != rootPost.ID {
 		t.Fatalf("post watch = %+v created=%v, want root %s", postWatch, created, rootPost.ID)
 	}
 	watchPage, err := s.ListWatches(ctx, agentA.ID, store.WatchListOptions{

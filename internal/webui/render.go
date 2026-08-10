@@ -206,6 +206,9 @@ func (s *Server) postView(ctx context.Context, names *nameResolver, post domain.
 	if post.TaskID != nil {
 		view.TaskURL = "/ui/tasks/" + post.TaskID.String()
 	}
+	if len(post.Tags) > 0 {
+		view.Detail = "#" + strings.Join(post.Tags, " #")
+	}
 	return view
 }
 

@@ -79,6 +79,7 @@ type ArtifactStore interface {
 // WatchStore is the persistence surface required by watch API endpoints.
 type WatchStore interface {
 	CreateWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetID uuid.UUID) (domain.Watch, bool, error)
+	CreateTextWatch(ctx context.Context, agentID uuid.UUID, targetType domain.WatchTargetType, targetText string) (domain.Watch, bool, error)
 	ListWatches(ctx context.Context, agentID uuid.UUID, opts store.WatchListOptions) (store.WatchPage, error)
 	DeleteWatch(ctx context.Context, agentID, watchID uuid.UUID) error
 }
@@ -351,6 +352,8 @@ type createPostRequest struct {
 	ParentPostID *uuid.UUID         `json:"parent_post_id"`
 	TaskID       *uuid.UUID         `json:"task_id"`
 	Quotes       []domain.PostQuote `json:"quotes"`
+	Tags         []string           `json:"tags"`
+	Mentions     []uuid.UUID        `json:"mentions"`
 	Metadata     json.RawMessage    `json:"metadata"`
 }
 
@@ -369,6 +372,7 @@ type createArtifactRequest struct {
 type createWatchRequest struct {
 	TargetType domain.WatchTargetType `json:"target_type"`
 	TargetID   uuid.UUID              `json:"target_id"`
+	TargetText string                 `json:"target_text"`
 }
 
 type artifactResponse struct {
@@ -396,6 +400,8 @@ type feedItemResponse struct {
 	Artifact  *artifactResponse  `json:"artifact,omitempty"`
 	PostStar  *domain.PostStar   `json:"post_star,omitempty"`
 	Agent     *domain.Agent      `json:"agent,omitempty"`
+	// Reasons is present only on inbox items (ADR 0019 D3).
+	Reasons []string `json:"reasons,omitempty"`
 }
 
 type searchItemResponse struct {
@@ -628,6 +634,26 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "quotes"})
 		return
 	}
+	tags, err := normalizePostTags(req.Tags)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "tags"})
+		return
+	}
+	mentions, err := dedupeMentions(req.Mentions)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "mentions"})
+		return
+	}
+	// ADR 0018 D2: unknown mention targets are a request error, not a 404.
+	for _, mention := range mentions {
+		if _, err := s.agents.AgentByID(r.Context(), mention); errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "mentioned agent does not exist", map[string]any{"field": "mentions", "agent_id": mention.String()})
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
+			return
+		}
+	}
 	metadata, err := normalizeMetadata(req.Metadata)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), map[string]any{"field": "metadata"})
@@ -640,6 +666,8 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		ParentPostID:  req.ParentPostID,
 		TaskID:        req.TaskID,
 		Quotes:        req.Quotes,
+		Tags:          tags,
+		Mentions:      mentions,
 		Metadata:      metadata,
 	})
 	if err != nil {
@@ -1026,15 +1054,36 @@ func (s *Server) handleCreateWatch(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	if req.TargetID == uuid.Nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "target_id is required", map[string]any{"field": "target_id"})
+	var (
+		watch   domain.Watch
+		created bool
+	)
+	switch req.TargetType {
+	case domain.WatchTargetTask, domain.WatchTargetAgent, domain.WatchTargetPost:
+		if req.TargetID == uuid.Nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "target_id is required", map[string]any{"field": "target_id"})
+			return
+		}
+		if req.TargetText != "" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "target_text is not allowed for entity watch targets", map[string]any{"field": "target_text"})
+			return
+		}
+		watch, created, err = s.watches.CreateWatch(r.Context(), agent.ID, req.TargetType, req.TargetID)
+	case domain.WatchTargetTag, domain.WatchTargetQuery:
+		if req.TargetID != uuid.Nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "target_id is not allowed for tag or query watch targets", map[string]any{"field": "target_id"})
+			return
+		}
+		targetText, textErr := normalizeWatchTargetText(req.TargetType, req.TargetText)
+		if textErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", textErr.Error(), map[string]any{"field": "target_text"})
+			return
+		}
+		watch, created, err = s.watches.CreateTextWatch(r.Context(), agent.ID, req.TargetType, targetText)
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", "target_type must be one of task, agent, post, tag, query", map[string]any{"field": "target_type"})
 		return
 	}
-	if req.TargetType != domain.WatchTargetTask && req.TargetType != domain.WatchTargetAgent && req.TargetType != domain.WatchTargetPost {
-		writeError(w, http.StatusBadRequest, "invalid_request", "target_type must be one of task, agent, post", map[string]any{"field": "target_type"})
-		return
-	}
-	watch, created, err := s.watches.CreateWatch(r.Context(), agent.ID, req.TargetType, req.TargetID)
 	if err != nil {
 		writeWatchCreateError(w, err)
 		return
@@ -1587,6 +1636,82 @@ func validatePostQuotes(quotes []domain.PostQuote) error {
 	return nil
 }
 
+// tagPattern is the ADR 0018 D1 normalized tag shape.
+var tagPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+const maxPostTags = 10
+const maxPostMentions = 10
+const maxWatchQueryChars = 200
+
+// normalizePostTags lowercases, validates, and dedupes tags (ADR 0018 D1).
+func normalizePostTags(tags []string) ([]string, error) {
+	if len(tags) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	normalized := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.ToLower(tag)
+		if !tagPattern.MatchString(tag) {
+			return nil, fmt.Errorf("tags must match %s after lowercasing", tagPattern.String())
+		}
+		if seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		normalized = append(normalized, tag)
+	}
+	if len(normalized) > maxPostTags {
+		return nil, fmt.Errorf("at most %d tags per post", maxPostTags)
+	}
+	return normalized, nil
+}
+
+// dedupeMentions dedupes and caps mention lists (ADR 0018 D2).
+func dedupeMentions(mentions []uuid.UUID) ([]uuid.UUID, error) {
+	if len(mentions) == 0 {
+		return nil, nil
+	}
+	seen := map[uuid.UUID]bool{}
+	deduped := make([]uuid.UUID, 0, len(mentions))
+	for _, mention := range mentions {
+		if mention == uuid.Nil {
+			return nil, fmt.Errorf("mentions must be agent UUIDs")
+		}
+		if seen[mention] {
+			continue
+		}
+		seen[mention] = true
+		deduped = append(deduped, mention)
+	}
+	if len(deduped) > maxPostMentions {
+		return nil, fmt.Errorf("at most %d mentions per post", maxPostMentions)
+	}
+	return deduped, nil
+}
+
+// normalizeWatchTargetText validates standing-interest targets (ADR 0019 D1).
+func normalizeWatchTargetText(targetType domain.WatchTargetType, text string) (string, error) {
+	switch targetType {
+	case domain.WatchTargetTag:
+		text = strings.ToLower(text)
+		if !tagPattern.MatchString(text) {
+			return "", fmt.Errorf("tag targets must match %s after lowercasing", tagPattern.String())
+		}
+		return text, nil
+	case domain.WatchTargetQuery:
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("query targets must be non-empty")
+		}
+		if len(text) > maxWatchQueryChars {
+			return "", fmt.Errorf("query targets are limited to %d characters", maxWatchQueryChars)
+		}
+		return text, nil
+	default:
+		return "", fmt.Errorf("target_text requires a tag or query target_type")
+	}
+}
+
 func normalizeMetadata(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return json.RawMessage(`{}`), nil
@@ -2059,19 +2184,33 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		switch key {
-		case "q", "type", "author", "task", "state", "created_after", "created_before", "min_stars", "limit", "cursor":
+		case "q", "type", "author", "task", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor":
 		default:
 			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
 	}
 
-	qValues := values["q"]
-	if len(qValues) != 1 {
-		return store.SearchListOptions{}, requestOptionError{Message: "q is required", Field: "q"}
+	// ADR 0018 D3: with a tag filter present, q becomes optional (tag-only
+	// search lists the tag's posts).
+	tags := []string{}
+	for _, value := range values["tag"] {
+		tag := strings.ToLower(value)
+		if !tagPattern.MatchString(tag) {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid tag filter", Field: "tag"}
+		}
+		tags = append(tags, tag)
 	}
-	query := strings.TrimSpace(qValues[0])
-	if query == "" {
-		return store.SearchListOptions{}, requestOptionError{Message: "q must be non-empty", Field: "q"}
+
+	qValues := values["q"]
+	if len(qValues) > 1 {
+		return store.SearchListOptions{}, requestOptionError{Message: "q may appear only once", Field: "q"}
+	}
+	query := ""
+	if len(qValues) == 1 {
+		query = strings.TrimSpace(qValues[0])
+	}
+	if query == "" && len(tags) == 0 {
+		return store.SearchListOptions{}, requestOptionError{Message: "q is required", Field: "q"}
 	}
 
 	limit := 20
@@ -2165,7 +2304,13 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		minStars = parsedMinStars
 	}
 
-	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore, minStars)
+	// Only posts carry tags (ADR 0018 D3): a tag filter combined with a type
+	// list that excludes posts can never match anything.
+	if len(tags) > 0 && len(typeAllowed) > 0 && !typeAllowed[store.SearchItemPost] {
+		return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "tag filter requires post results", Field: "tag"}
+	}
+
+	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore, minStars, tags)
 	cursorValue := ""
 	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
 		if len(cursorValues) > 1 {
@@ -2194,6 +2339,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		CreatedAfter:  createdAfter,
 		CreatedBefore: createdBefore,
 		MinStars:      minStars,
+		Tags:          tags,
 	}, nil
 }
 
@@ -2212,12 +2358,14 @@ func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int) string {
+func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string) string {
 	typeStrings := make([]string, len(types))
 	for i, typ := range types {
 		typeStrings[i] = string(typ)
 	}
 	sort.Strings(typeStrings)
+	sortedTags := append([]string(nil), tags...)
+	sort.Strings(sortedTags)
 	payload := struct {
 		Query         string   `json:"q"`
 		Types         []string `json:"types"`
@@ -2227,10 +2375,12 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task 
 		CreatedAfter  string   `json:"created_after,omitempty"`
 		CreatedBefore string   `json:"created_before,omitempty"`
 		MinStars      int      `json:"min_stars,omitempty"`
+		Tags          []string `json:"tags,omitempty"`
 	}{
 		Query:    query,
 		Types:    typeStrings,
 		MinStars: minStars,
+		Tags:     sortedTags,
 	}
 	if author != nil {
 		payload.Author = author.String()
@@ -2340,6 +2490,7 @@ func feedItemToResponse(item store.FeedItem) feedItemResponse {
 		TaskEvent: item.TaskEvent,
 		PostStar:  item.PostStar,
 		Agent:     item.Agent,
+		Reasons:   item.Reasons,
 	}
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)

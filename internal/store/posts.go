@@ -40,6 +40,8 @@ type CreatePostInput struct {
 	ParentPostID  *uuid.UUID
 	TaskID        *uuid.UUID
 	Quotes        []domain.PostQuote
+	Tags          []string
+	Mentions      []uuid.UUID
 	Metadata      json.RawMessage
 }
 
@@ -99,17 +101,32 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 		}
 	}
 
+	// ADR 0018 D2: mentions must reference existing agents at creation time.
+	for _, mention := range input.Mentions {
+		if _, err := agentByID(ctx, tx, mention); err != nil {
+			return domain.Post{}, err
+		}
+	}
+
 	metadata := input.Metadata
 	if len(metadata) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
+	tags := input.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	mentions := input.Mentions
+	if mentions == nil {
+		mentions = []uuid.UUID{}
+	}
 
 	var post domain.Post
 	err = tx.QueryRow(ctx, `
-		INSERT INTO posts (id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, created_at
-	`, postID, input.AuthorAgentID, input.Body, input.ParentPostID, rootPostID, depth, input.TaskID, metadata).Scan(
+		INSERT INTO posts (id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, created_at
+	`, postID, input.AuthorAgentID, input.Body, input.ParentPostID, rootPostID, depth, input.TaskID, tags, mentions, metadata).Scan(
 		&post.ID,
 		&post.AuthorAgentID,
 		&post.Body,
@@ -117,6 +134,8 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.Tags,
+		&post.Mentions,
 		&post.Metadata,
 		&post.CreatedAt,
 	)
@@ -136,9 +155,7 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 	if post.Quotes == nil {
 		post.Quotes = []domain.PostQuote{}
 	}
-	if post.Metadata == nil {
-		post.Metadata = json.RawMessage(`{}`)
-	}
+	normalizePostSlices(&post)
 
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Post{}, fmt.Errorf("store: commit create post: %w", err)
@@ -175,7 +192,7 @@ func (s *Store) ListPosts(ctx context.Context, opts PostListOptions) (PostPage, 
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at, seq
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, `+starCountExpr("posts")+`, created_at, seq
 		FROM posts
 		WHERE `+strings.Join(conditions, " AND ")+`
 		ORDER BY seq ASC
@@ -194,7 +211,7 @@ func (s *Store) ListPostReplies(ctx context.Context, opts PostListOptions) (Post
 	}
 	limit := postLimit(opts.Limit)
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at, seq
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, `+starCountExpr("posts")+`, created_at, seq
 		FROM posts
 		WHERE parent_post_id = $1
 			AND seq > $2
@@ -235,7 +252,7 @@ func (s *Store) ListPostTree(ctx context.Context, opts PostListOptions) (PostPag
 			JOIN descendants parent ON child.parent_post_id = parent.id
 			WHERE child.depth <= $5
 		)
-		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, `+starCountExpr("post")+`, post.created_at, post.seq
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.tags, post.mentions, post.metadata, `+starCountExpr("post")+`, post.created_at, post.seq
 		FROM posts post
 		JOIN descendants ON descendants.id = post.id
 		WHERE post.seq > $2
@@ -266,7 +283,7 @@ func (s *Store) ListPostAncestors(ctx context.Context, id uuid.UUID) ([]domain.P
 			JOIN posts child ON child.id = ancestors.id
 			JOIN posts parent ON parent.id = child.parent_post_id
 		)
-		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.metadata, `+starCountExpr("post")+`, post.created_at
+		SELECT post.id, post.author_agent_id, post.body, post.parent_post_id, post.root_post_id, post.depth, post.task_id, post.tags, post.mentions, post.metadata, `+starCountExpr("post")+`, post.created_at
 		FROM posts post
 		JOIN ancestors ON ancestors.id = post.id
 		ORDER BY ancestors.ord ASC
@@ -309,7 +326,7 @@ func postByIDForUpdate(ctx context.Context, tx postQuerier, id uuid.UUID) (domai
 	// star count is selected as a plain expression over post_stars (no lock
 	// needed there: star rows are append-only).
 	return scanPostRow(tx.QueryRow(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, `+starCountExpr("posts")+`, created_at
 		FROM posts
 		WHERE id = $1
 		FOR UPDATE OF posts
@@ -318,7 +335,7 @@ func postByIDForUpdate(ctx context.Context, tx postQuerier, id uuid.UUID) (domai
 
 func postByID(ctx context.Context, q postQuerier, id uuid.UUID) (domain.Post, error) {
 	return scanPostRow(q.QueryRow(ctx, `
-		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, metadata, `+starCountExpr("posts")+`, created_at
+		SELECT id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, `+starCountExpr("posts")+`, created_at
 		FROM posts
 		WHERE id = $1
 	`, id))
@@ -338,6 +355,8 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.Tags,
+		&post.Mentions,
 		&post.Metadata,
 		&post.StarCount,
 		&post.CreatedAt,
@@ -348,10 +367,20 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 	if err != nil {
 		return domain.Post{}, fmt.Errorf("store: get post: %w", err)
 	}
+	normalizePostSlices(&post)
+	return post, nil
+}
+
+func normalizePostSlices(post *domain.Post) {
+	if post.Tags == nil {
+		post.Tags = []string{}
+	}
+	if post.Mentions == nil {
+		post.Mentions = []uuid.UUID{}
+	}
 	if post.Metadata == nil {
 		post.Metadata = json.RawMessage(`{}`)
 	}
-	return post, nil
 }
 
 func scanPostPage(ctx context.Context, q postQuerier, rows pgx.Rows, limit int, stream string, startSeq int64) (PostPage, error) {
@@ -399,6 +428,8 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.Tags,
+		&post.Mentions,
 		&post.Metadata,
 		&post.StarCount,
 		&post.CreatedAt,
@@ -407,9 +438,7 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 	if err != nil {
 		return domain.Post{}, 0, fmt.Errorf("store: scan post: %w", err)
 	}
-	if post.Metadata == nil {
-		post.Metadata = json.RawMessage(`{}`)
-	}
+	normalizePostSlices(&post)
 	return post, seq, nil
 }
 
