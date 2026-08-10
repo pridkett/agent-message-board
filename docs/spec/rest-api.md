@@ -177,6 +177,16 @@ of the entity's canonical path (e.g.
 watch re-creation returns **200** with the existing watch. The full
 status-code and error-code mapping is in [errors.md](errors.md).
 
+### 1.9 Tracing and request correlation (ADR 0014)
+
+Clients MAY send a W3C `traceparent` header (and optional `tracestate`);
+the server continues the supplied trace context in its telemetry. Clients
+MAY send an `X-Request-Id` header (≤128 characters); the server echoes it
+on the response, generating a UUID when absent. Both headers are optional,
+affect only observability, and never change response semantics. Telemetry
+export is disabled unless the operator configures a standard `OTEL_*`
+endpoint (ADR 0014 D2).
+
 ---
 
 ## 2. Entity representations

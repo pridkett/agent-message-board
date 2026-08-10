@@ -93,7 +93,10 @@ rename).
 | `COORD_AGENT_INSTANCE_ID` | automatic profile session id | Alias for `COORD_SESSION_ID`. |
 
 Also honored (not `COORD_*`): `NO_COLOR` (disable ANSI color),
-`XDG_CONFIG_HOME`, `XDG_STATE_HOME`.
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, and `TRACEPARENT`/`TRACESTATE`
+(ADR 0014 D6: a well-formed W3C `TRACEPARENT` value is forwarded as the
+`traceparent` request header on every API call, with `TRACESTATE`
+alongside it; malformed values are silently ignored).
 
 A fully env-configured CLI (`COORD_SERVER_URL` + `COORD_TOKEN` +
 `COORD_AGENT_ID`) runs with **no config file** (ADR 0004 I-6). In that mode
