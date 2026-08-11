@@ -27,11 +27,11 @@ func TestCollectCounts(t *testing.T) {
 		t.Fatalf("empty database counts = %+v, want zeros", empty)
 	}
 
-	agentA, err := s.CreateAgent(ctx, "counter-a", auth.HashToken("coord_test_a"))
+	agentA, err := s.CreateAgent(ctx, "counter-a", auth.HashToken("coord_test_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "counter-b", auth.HashToken("coord_test_b"))
+	agentB, err := s.CreateAgent(ctx, "counter-b", auth.HashToken("coord_test_b"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

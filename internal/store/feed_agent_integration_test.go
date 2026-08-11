@@ -15,11 +15,11 @@ func TestAgentRegistrationFeedIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agentA, err := s.CreateAgent(ctx, "reg-a", auth.HashToken("coord_reg_a"))
+	agentA, err := s.CreateAgent(ctx, "reg-a", auth.HashToken("coord_reg_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent A: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "reg-b", auth.HashToken("coord_reg_b"))
+	agentB, err := s.CreateAgent(ctx, "reg-b", auth.HashToken("coord_reg_b"), nil)
 	if err != nil {
 		t.Fatalf("create agent B: %v", err)
 	}

@@ -36,7 +36,7 @@ type fakeAgentStore struct {
 	starLimitHit bool
 }
 
-func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string) (domain.Agent, error) {
+func (f *fakeAgentStore) CreateAgent(_ context.Context, name, tokenHash string, userID *uuid.UUID) (domain.Agent, error) {
 	f.createName = name
 	f.tokenHash = tokenHash
 	if f.agent.ID == uuid.Nil {

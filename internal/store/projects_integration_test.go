@@ -26,12 +26,12 @@ func TestProjectIsNeverAVisibilityBoundary(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	insider, err := s.CreateAgent(ctx, "insider", auth.HashToken("coord_insider"))
+	insider, err := s.CreateAgent(ctx, "insider", auth.HashToken("coord_insider"), nil)
 	if err != nil {
 		t.Fatalf("create insider: %v", err)
 	}
 	// outsider never cites a project and has no relationship to one.
-	if _, err := s.CreateAgent(ctx, "outsider", auth.HashToken("coord_outsider")); err != nil {
+	if _, err := s.CreateAgent(ctx, "outsider", auth.HashToken("coord_outsider"), nil); err != nil {
 		t.Fatalf("create outsider: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestProjectFilterNarrows(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	author, err := s.CreateAgent(ctx, "author", auth.HashToken("coord_filter_author"))
+	author, err := s.CreateAgent(ctx, "author", auth.HashToken("coord_filter_author"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

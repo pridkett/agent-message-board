@@ -54,7 +54,8 @@ func cleanupDatabase(t *testing.T, s *store.Store) {
 			task_events,
 			tasks,
 			agents,
-			projects
+			projects,
+			users
 		RESTART IDENTITY
 	`)
 	if err != nil {

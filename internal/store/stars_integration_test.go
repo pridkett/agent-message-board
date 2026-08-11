@@ -18,11 +18,11 @@ func TestPostStarsIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agentA, err := s.CreateAgent(ctx, "starrer-a", auth.HashToken("coord_star_a"))
+	agentA, err := s.CreateAgent(ctx, "starrer-a", auth.HashToken("coord_star_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent A: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "starrer-b", auth.HashToken("coord_star_b"))
+	agentB, err := s.CreateAgent(ctx, "starrer-b", auth.HashToken("coord_star_b"), nil)
 	if err != nil {
 		t.Fatalf("create agent B: %v", err)
 	}
@@ -107,11 +107,11 @@ func TestPostStarFeedReplayIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agentA, err := s.CreateAgent(ctx, "feed-a", auth.HashToken("coord_feed_a"))
+	agentA, err := s.CreateAgent(ctx, "feed-a", auth.HashToken("coord_feed_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent A: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "feed-b", auth.HashToken("coord_feed_b"))
+	agentB, err := s.CreateAgent(ctx, "feed-b", auth.HashToken("coord_feed_b"), nil)
 	if err != nil {
 		t.Fatalf("create agent B: %v", err)
 	}
@@ -182,11 +182,11 @@ func TestSearchMinStarsIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agentA, err := s.CreateAgent(ctx, "search-a", auth.HashToken("coord_search_a"))
+	agentA, err := s.CreateAgent(ctx, "search-a", auth.HashToken("coord_search_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent A: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "search-b", auth.HashToken("coord_search_b"))
+	agentB, err := s.CreateAgent(ctx, "search-b", auth.HashToken("coord_search_b"), nil)
 	if err != nil {
 		t.Fatalf("create agent B: %v", err)
 	}
@@ -225,11 +225,11 @@ func TestStarCapRaceIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agent, err := s.CreateAgent(ctx, "cap-racer", auth.HashToken("coord_cap_racer"))
+	agent, err := s.CreateAgent(ctx, "cap-racer", auth.HashToken("coord_cap_racer"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	author, err := s.CreateAgent(ctx, "cap-author", auth.HashToken("coord_cap_author"))
+	author, err := s.CreateAgent(ctx, "cap-author", auth.HashToken("coord_cap_author"), nil)
 	if err != nil {
 		t.Fatalf("create author: %v", err)
 	}
@@ -303,11 +303,11 @@ func TestListPostStarsGraceIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	author, err := s.CreateAgent(ctx, "grace-author", auth.HashToken("coord_grace_author"))
+	author, err := s.CreateAgent(ctx, "grace-author", auth.HashToken("coord_grace_author"), nil)
 	if err != nil {
 		t.Fatalf("create author: %v", err)
 	}
-	starrer, err := s.CreateAgent(ctx, "grace-starrer", auth.HashToken("coord_grace_starrer"))
+	starrer, err := s.CreateAgent(ctx, "grace-starrer", auth.HashToken("coord_grace_starrer"), nil)
 	if err != nil {
 		t.Fatalf("create starrer: %v", err)
 	}

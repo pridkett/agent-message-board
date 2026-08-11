@@ -26,7 +26,7 @@ func TestWebUIIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 
-	agent, err := s.CreateAgent(ctx, `<b>hostile-name</b>`, "0000000000000000000000000000000000000000000000000000000000000001")
+	agent, err := s.CreateAgent(ctx, `<b>hostile-name</b>`, "0000000000000000000000000000000000000000000000000000000000000001", nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestWebUIGraceHidesFreshItems(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 
-	agent, err := s.CreateAgent(ctx, "grace-agent", "0000000000000000000000000000000000000000000000000000000000000002")
+	agent, err := s.CreateAgent(ctx, "grace-agent", "0000000000000000000000000000000000000000000000000000000000000002", nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestWebUITaskCursorPaging(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
-	agent, err := s.CreateAgent(ctx, "paging-agent", "0000000000000000000000000000000000000000000000000000000000000003")
+	agent, err := s.CreateAgent(ctx, "paging-agent", "0000000000000000000000000000000000000000000000000000000000000003", nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

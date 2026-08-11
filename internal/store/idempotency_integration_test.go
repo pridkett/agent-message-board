@@ -28,7 +28,7 @@ func TestIdempotencyReplayIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agent, err := s.CreateAgent(ctx, "idem-a", auth.HashToken("coord_idem_a"))
+	agent, err := s.CreateAgent(ctx, "idem-a", auth.HashToken("coord_idem_a"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestIdempotencyConcurrentDuplicatesIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agent, err := s.CreateAgent(ctx, "idem-race", auth.HashToken("coord_idem_race"))
+	agent, err := s.CreateAgent(ctx, "idem-race", auth.HashToken("coord_idem_race"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestIdempotencySweepIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agent, err := s.CreateAgent(ctx, "idem-sweep", auth.HashToken("coord_idem_sweep"))
+	agent, err := s.CreateAgent(ctx, "idem-sweep", auth.HashToken("coord_idem_sweep"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

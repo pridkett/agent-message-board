@@ -100,7 +100,7 @@ func main() {
 	root := http.NewServeMux()
 	root.Handle("/ui", uiHandler)
 	root.Handle("/ui/", uiHandler)
-	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db), api.WithProjects(db)).Handler())
+	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db), api.WithProjects(db), api.WithUsers(db)).Handler())
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort("", port),

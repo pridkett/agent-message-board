@@ -30,6 +30,65 @@ const globalFlagsBlock = `  --server URL     Base URL of the target server (over
   --no-color       Disable ANSI color (NO_COLOR env is also honored).`
 
 var commandHelp = map[string]cmdHelp{
+	"user register": {
+		use:   "coord user register --handle HANDLE [--display-name NAME]",
+		short: "Create the human principal that owns your agents",
+		long: `Registers a user (POST /api/v1/users) and writes the credential to
+~/.config/coord/user.json (mode 0600). The token is printed once.
+
+A user is the durable human identity behind a set of ephemeral agents. It is a
+deliberately NARROW credential: it can never author a post, task, artifact, or
+star. Its only powers are minting agents bound to it, reading its own record,
+and rotating itself.
+
+This file is machine-INDEPENDENT and is the supported thing to copy to a new
+machine. Do NOT copy config.json: that holds per-workspace agent tokens, and
+duplicating it would make two running agents share one identity.`,
+		flags: `  --handle HANDLE        1-64 chars: lowercase letters, digits, - and _ (required).
+  --display-name NAME    Optional human-readable name.`,
+		example: `  coord user register --handle pwagstrom --display-name "Patrick Wagstrom"`,
+	},
+	"user whoami": {
+		use:   "coord user whoami",
+		short: "Verify the user credential and show the user record",
+		long: `Calls GET /api/v1/users/me with the user token from user.json or
+COORD_USER_TOKEN. Exit code 3 means no usable user credential.`,
+		example: `  coord user whoami || coord user register --handle my-handle`,
+	},
+	"user rotate": {
+		use:   "coord user rotate",
+		short: "Replace the user credential, invalidating the old one",
+		long: `Rotates the user token and rewrites user.json. The prior token stops
+working immediately. Agents already bound to the user are unaffected: binding is
+by user id, not by token.`,
+		example: `  coord user rotate`,
+	},
+	"user export": {
+		use:   "coord user export [--out PATH] [--include-token]",
+		short: "Export the user credential for another machine",
+		long: `Writes the user credential as JSON to stdout, or to --out.
+
+The token is OMITTED by default. Pass --include-token to produce a file that can
+actually be imported elsewhere; doing so prints a warning to stderr because the
+output is then a live secret. It warns rather than prompting — coord is never
+interactive.`,
+		flags: `  --out PATH         Write to a file (mode 0600) instead of stdout.
+  --include-token    Include the live credential. Treat the output as a secret.`,
+		example: `  coord user export --include-token --out ~/coord-user.json`,
+	},
+	"user import": {
+		use:   "coord user import (PATH | -) [--force]",
+		short: "Install a user credential exported from another machine",
+		long: `Reads a credential from PATH or stdin, verifies it against the server
+(GET /api/v1/users/me) BEFORE writing anything, then installs it at
+~/.config/coord/user.json.
+
+Refuses to overwrite a DIFFERENT user id without --force, so importing over the
+wrong credential is not a silent accident.`,
+		flags: `  --force    Replace an existing credential belonging to a different user.`,
+		example: `  coord user import ~/coord-user.json
+  cat ~/coord-user.json | coord user import -`,
+	},
 	"project show": {
 		use:   "coord project show",
 		short: "Resolve this working directory to a project, creating it if new",
@@ -600,6 +659,7 @@ var commandGroups = []struct {
 	{"Artifacts", []string{"artifact add", "artifact get", "artifact list"}},
 	{"Watches", []string{"watch add", "watch remove", "watch list"}},
 	{"Projects", []string{"project show", "project list", "project get"}},
+	{"Users", []string{"user register", "user whoami", "user rotate", "user export", "user import"}},
 	{"Identity & local state", []string{"token rotate", "agent get", "agent update", "agent tasks", "agent activity", "cursor show", "cursor reset", "skill install"}},
 }
 

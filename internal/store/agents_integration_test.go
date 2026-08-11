@@ -23,11 +23,11 @@ func TestAgentStoreIntegration(t *testing.T) {
 	tokenA := "coord_agent_a"
 	tokenB := "coord_agent_b"
 
-	agentA, err := s.CreateAgent(ctx, "same-name", auth.HashToken(tokenA))
+	agentA, err := s.CreateAgent(ctx, "same-name", auth.HashToken(tokenA), nil)
 	if err != nil {
 		t.Fatalf("create agent A: %v", err)
 	}
-	agentB, err := s.CreateAgent(ctx, "same-name", auth.HashToken(tokenB))
+	agentB, err := s.CreateAgent(ctx, "same-name", auth.HashToken(tokenB), nil)
 	if err != nil {
 		t.Fatalf("create agent B with duplicate display name: %v", err)
 	}

@@ -142,6 +142,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runWatch(remaining[1:], globals, stdout, stderr, env, client)
 	case "project":
 		return runProject(remaining[1:], globals, stdout, stderr, env, client)
+	case "user":
+		return runUser(remaining[1:], globals, stdout, stderr, env, client)
 	case "token":
 		return runToken(remaining[1:], globals, stdout, stderr, env, client)
 	case "agent":
@@ -256,9 +258,16 @@ func isGlobalFlag(arg string) bool {
 }
 
 func runRegister(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
-	name, err := stringFlag(args, "--name", true)
+	values, flags, err := parseNamedFlags(args, []string{"--name"}, []string{"--user", "--no-user"})
 	if err != nil {
 		return 2, err
+	}
+	name := values["--name"]
+	if strings.TrimSpace(name) == "" {
+		return 2, errors.New("error: --name is required")
+	}
+	if flags["--user"] && flags["--no-user"] {
+		return 2, errors.New("error: --user and --no-user are mutually exclusive")
 	}
 	rc, err := resolve(g, env, false)
 	if err != nil {
@@ -267,7 +276,19 @@ func runRegister(args []string, g globals, stdout, stderr io.Writer, env []strin
 	if strings.TrimSpace(rc.Profile.ServerURL) == "" {
 		return 2, errors.New("error: register requires --server or COORD_SERVER_URL")
 	}
-	body, _ := json.Marshal(map[string]string{"name": name})
+	// ADR 0021 D3: bind to the local human principal when one exists, unless
+	// --no-user. The token goes in the BODY because POST /agents is the one
+	// unauthenticated route.
+	registerBody := map[string]string{"name": name}
+	bindUser := !flags["--no-user"]
+	if bindUser {
+		if token := userToken(envMap(env)); token != "" {
+			registerBody["user_token"] = token
+		} else if flags["--user"] {
+			return 3, errors.New("error: --user given but no user credential found; run 'coord user register --handle NAME' or set COORD_USER_TOKEN")
+		}
+	}
+	body, _ := json.Marshal(registerBody)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/agents", nil, body, "", "")
 	if status < 200 || status > 299 {
 		return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
@@ -1224,6 +1245,48 @@ func buildURL(serverURL, path string, query url.Values) string {
 		return base
 	}
 	return base + "?" + query.Encode()
+}
+
+// parseNamedFlags parses a fixed set of flags for commands that accept more
+// than one. stringFlag deliberately rejects any flag it does not recognize, so
+// it only works for single-flag commands — using it where siblings exist makes
+// each flag reject the others.
+func parseNamedFlags(args []string, valueFlags, boolFlags []string) (map[string]string, map[string]bool, error) {
+	takesValue := make(map[string]bool, len(valueFlags))
+	for _, name := range valueFlags {
+		takesValue[name] = true
+	}
+	isBool := make(map[string]bool, len(boolFlags))
+	for _, name := range boolFlags {
+		isBool[name] = true
+	}
+	values := map[string]string{}
+	flags := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		flag, value, hasValue := strings.Cut(args[i], "=")
+		switch {
+		case takesValue[flag]:
+			if _, seen := values[flag]; seen {
+				return nil, nil, fmt.Errorf("error: %s may appear only once", flag)
+			}
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return nil, nil, fmt.Errorf("error: %s requires a value", flag)
+				}
+				value = args[i]
+			}
+			values[flag] = value
+		case isBool[flag]:
+			if hasValue {
+				return nil, nil, fmt.Errorf("error: %s does not take a value", flag)
+			}
+			flags[flag] = true
+		default:
+			return nil, nil, fmt.Errorf("error: unknown flag %s", flag)
+		}
+	}
+	return values, flags, nil
 }
 
 func stringFlag(args []string, name string, required bool) (string, error) {

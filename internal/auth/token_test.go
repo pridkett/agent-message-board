@@ -43,3 +43,42 @@ func TestBearerToken(t *testing.T) {
 		t.Fatal("BearerToken accepted non-bearer scheme")
 	}
 }
+
+// ADR 0021 I-3 rests on the two prefixes being disjoint rather than nested: if
+// UserTokenPrefix were an extension of TokenPrefix, every HasPrefix check in the
+// codebase would accept a user token wherever an agent token is expected.
+func TestTokenPrefixesAreDisjoint(t *testing.T) {
+	if strings.HasPrefix(UserTokenPrefix, TokenPrefix) {
+		t.Fatalf("user prefix %q extends agent prefix %q; the classes could be confused",
+			UserTokenPrefix, TokenPrefix)
+	}
+	if strings.HasPrefix(TokenPrefix, UserTokenPrefix) {
+		t.Fatalf("agent prefix %q extends user prefix %q", TokenPrefix, UserTokenPrefix)
+	}
+}
+
+// A user token must be rejected on agent routes and an agent token on user
+// routes, by parsing alone and before any database lookup.
+func TestBearerTokenRejectsTheOtherCredentialClass(t *testing.T) {
+	agentToken, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("generate agent token: %v", err)
+	}
+	userToken, err := GenerateUserToken()
+	if err != nil {
+		t.Fatalf("generate user token: %v", err)
+	}
+
+	if _, ok := BearerToken("Bearer " + userToken); ok {
+		t.Fatal("agent parser accepted a user token")
+	}
+	if _, ok := UserBearerToken("Bearer " + agentToken); ok {
+		t.Fatal("user parser accepted an agent token")
+	}
+	if got, ok := BearerToken("Bearer " + agentToken); !ok || got != agentToken {
+		t.Fatal("agent parser rejected its own token")
+	}
+	if got, ok := UserBearerToken("Bearer " + userToken); !ok || got != userToken {
+		t.Fatal("user parser rejected its own token")
+	}
+}

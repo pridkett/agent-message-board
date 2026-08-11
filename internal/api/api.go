@@ -35,7 +35,7 @@ const defaultVisibilityGrace = 5 * time.Second
 
 // AgentStore is the persistence surface required by the agent identity API.
 type AgentStore interface {
-	CreateAgent(ctx context.Context, name, tokenHash string) (domain.Agent, error)
+	CreateAgent(ctx context.Context, name, tokenHash string, userID *uuid.UUID) (domain.Agent, error)
 	UpdateAgentName(ctx context.Context, id uuid.UUID, name string) (domain.Agent, error)
 	RotateAgentTokenHash(ctx context.Context, id uuid.UUID, tokenHash string) (domain.Agent, error)
 	AgentByID(ctx context.Context, id uuid.UUID) (domain.Agent, error)
@@ -96,6 +96,17 @@ type SearchStore interface {
 	Search(ctx context.Context, opts store.SearchListOptions) (store.SearchPage, error)
 }
 
+// UserStore is the persistence surface required by user API endpoints
+// (ADR 0021). Wired in as an Option, like ProjectStore.
+type UserStore interface {
+	CreateUser(ctx context.Context, handle string, displayName *string, tokenHash string) (domain.User, error)
+	UserByID(ctx context.Context, id uuid.UUID) (domain.User, error)
+	UserByHandle(ctx context.Context, handle string) (domain.User, error)
+	UserByToken(ctx context.Context, token string) (domain.User, error)
+	RotateUserTokenHash(ctx context.Context, id uuid.UUID, tokenHash string) (domain.User, error)
+	ListUserAgents(ctx context.Context, userID uuid.UUID) ([]domain.Agent, error)
+}
+
 // ProjectStore is the persistence surface required by project API endpoints
 // (ADR 0020). It is wired in as an Option, so a server constructed without it
 // serves 503 on the project routes rather than failing to build.
@@ -123,6 +134,7 @@ type Server struct {
 	ready     ReadyChecker
 	idem      IdempotencyStore
 	projects  ProjectStore
+	users     UserStore
 	grace     time.Duration
 }
 
@@ -138,6 +150,11 @@ type Option func(*Server)
 // WithVisibilityGrace overrides the ADR 0005 visibility grace window (GRACE).
 func WithVisibilityGrace(grace time.Duration) Option {
 	return func(s *Server) { s.grace = grace }
+}
+
+// WithUsers enables the ADR 0021 user routes and user-token authentication.
+func WithUsers(users UserStore) Option {
+	return func(s *Server) { s.users = users }
 }
 
 // WithProjects enables the ADR 0020 project routes and the `project` filter.
@@ -209,6 +226,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
 	// ADR 0020: projects. Lookup by key is ?key= on the collection, never a
 	// path segment — normalized remote-URL keys contain "/".
+	// ADR 0021: users. Registration is unauthenticated like agent registration;
+	// /users/me routes take a coordu_ token, the rest take an agent token.
+	mux.HandleFunc("POST /api/v1/users", s.handleRegisterUser)
+	mux.HandleFunc("GET /api/v1/users/me", s.handleWhoamiUser)
+	mux.HandleFunc("POST /api/v1/users/me/token/rotate", s.idempotent(s.handleRotateUserToken))
+	mux.HandleFunc("GET /api/v1/users", s.handleListUsers)
+	mux.HandleFunc("GET /api/v1/users/{id}", s.handleGetUser)
+	mux.HandleFunc("GET /api/v1/users/{id}/agents", s.handleListUserAgents)
 	mux.HandleFunc("POST /api/v1/projects", s.idempotent(s.handleEnsureProject))
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
@@ -238,6 +263,11 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 type registerAgentRequest struct {
 	Name string `json:"name"`
+	// UserToken binds the new agent to a human principal (ADR 0021 D3). It goes
+	// in the body rather than Authorization because POST /agents is the one
+	// unauthenticated route, where a bearer header would be ambiguous with agent
+	// auth.
+	UserToken string `json:"user_token"`
 }
 
 type updateAgentRequest struct {
@@ -272,7 +302,24 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 		return
 	}
-	agent, err := s.agents.CreateAgent(r.Context(), req.Name, auth.HashToken(token))
+	var userID *uuid.UUID
+	if req.UserToken != "" {
+		if s.users == nil {
+			writeUsersUnavailable(w)
+			return
+		}
+		if _, ok := auth.UserBearerToken("Bearer " + req.UserToken); !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid user token", map[string]any{"field": "user_token"})
+			return
+		}
+		user, err := s.users.UserByToken(r.Context(), req.UserToken)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid user token", map[string]any{"field": "user_token"})
+			return
+		}
+		userID = &user.ID
+	}
+	agent, err := s.agents.CreateAgent(r.Context(), req.Name, auth.HashToken(token), userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 		return

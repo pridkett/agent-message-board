@@ -12,6 +12,10 @@ var ErrNotFound = errors.New("store: not found")
 // ErrForbidden is returned when an authenticated agent cannot mutate a row.
 var ErrForbidden = errors.New("store: forbidden")
 
+// ErrConflict is returned when a uniqueness constraint rejects a write, such as
+// a handle that is already taken.
+var ErrConflict = errors.New("store: conflict")
+
 // ErrDepthExceeded is returned when a reply would exceed the configured depth cap.
 var ErrDepthExceeded = errors.New("store: depth exceeded")
 

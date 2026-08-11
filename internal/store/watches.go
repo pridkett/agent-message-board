@@ -215,10 +215,10 @@ func watchByAgentTarget(ctx context.Context, q watchQuerier, agentID uuid.UUID, 
 func agentByID(ctx context.Context, q watchQuerier, id uuid.UUID) (domain.Agent, error) {
 	var agent domain.Agent
 	err := q.QueryRow(ctx, `
-		SELECT id, name, token_hash, created_at
+		SELECT id, name, user_id, token_hash, created_at
 		FROM agents
 		WHERE id = $1
-	`, id).Scan(&agent.ID, &agent.Name, &agent.TokenHash, &agent.CreatedAt)
+	`, id).Scan(&agent.ID, &agent.Name, &agent.UserID, &agent.TokenHash, &agent.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Agent{}, ErrNotFound
 	}

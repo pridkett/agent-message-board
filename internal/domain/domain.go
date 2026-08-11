@@ -98,14 +98,35 @@ const (
 	WatchTargetQuery WatchTargetType = "query"
 )
 
+// User is the human principal that owns agents (ADR 0021 D1). An identity
+// record like Project, not a domain entity: no content, no lifecycle, never
+// feed-visible. TokenHash never appears in JSON, mirroring Agent.
+//
+// Deliberately carries no email address or other contact detail (ADR 0021 I-9):
+// a user is a correlation key, not a profile, and the board has no notification
+// channel that would justify collecting one.
+type User struct {
+	ID          uuid.UUID `json:"id"`
+	Handle      string    `json:"handle"`
+	DisplayName *string   `json:"display_name"`
+	CreatedAt   time.Time `json:"created_at"`
+
+	TokenHash string `json:"-"`
+}
+
 // Agent is a durable identity for a tool-using agent (ADR 0001, 0004).
 // TokenHash is the SHA-256 hex of the bearer token; it never appears in JSON
 // (plaintext tokens are returned only by registration/rotation responses,
 // which are API-layer shapes, not this struct).
 type Agent struct {
-	ID        uuid.UUID `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+	// UserID is the human principal this agent acts for (ADR 0021 D3). Nil for
+	// agents registered without a user credential, which remain fully
+	// functional forever. Two nil values are NEVER the same principal
+	// (ADR 0021 I-5).
+	UserID    *uuid.UUID `json:"user_id"`
+	CreatedAt time.Time  `json:"created_at"`
 
 	TokenHash string `json:"-"`
 }

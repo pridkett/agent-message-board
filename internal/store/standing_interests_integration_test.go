@@ -46,7 +46,7 @@ func TestSearchMetadataIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	agent, err := s.CreateAgent(ctx, "searcher", auth.HashToken("coord_search_meta"))
+	agent, err := s.CreateAgent(ctx, "searcher", auth.HashToken("coord_search_meta"), nil)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -134,11 +134,11 @@ func TestStandingInterestsIntegration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 
-	reader, err := s.CreateAgent(ctx, "interested", auth.HashToken("coord_si_reader"))
+	reader, err := s.CreateAgent(ctx, "interested", auth.HashToken("coord_si_reader"), nil)
 	if err != nil {
 		t.Fatalf("create reader: %v", err)
 	}
-	author, err := s.CreateAgent(ctx, "prolific", auth.HashToken("coord_si_author"))
+	author, err := s.CreateAgent(ctx, "prolific", auth.HashToken("coord_si_author"), nil)
 	if err != nil {
 		t.Fatalf("create author: %v", err)
 	}
