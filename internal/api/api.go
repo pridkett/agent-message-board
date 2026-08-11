@@ -116,6 +116,12 @@ type Server struct {
 }
 
 // Option customizes server construction.
+//
+// New capabilities are wired in as Options rather than as new parameters of New:
+// the signature stays stable, so adding a store never breaks existing callers or
+// the test constructors. The accompanying convention is that a handler whose
+// store is nil responds 503 `unavailable` rather than panicking, which is what
+// lets a deployment or a test run with only part of the surface configured.
 type Option func(*Server)
 
 // WithVisibilityGrace overrides the ADR 0005 visibility grace window (GRACE).
@@ -123,8 +129,18 @@ func WithVisibilityGrace(grace time.Duration) Option {
 	return func(s *Server) { s.grace = grace }
 }
 
+// WithSearch sets the search store explicitly, overriding the interface
+// inference New performs on the feed store.
+func WithSearch(search SearchStore) Option {
+	return func(s *Server) { s.search = search }
+}
+
 // New constructs an API server.
 func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts ArtifactStore, watches WatchStore, feed FeedStore, ready ReadyChecker, opts ...Option) *Server {
+	// *store.Store satisfies both FeedStore and SearchStore, so production
+	// wiring gets search for free. The inference is silent by design: a caller
+	// passing a partial fake gets a nil search store and 503s rather than a
+	// compile error, so tests that need search must pass WithSearch explicitly.
 	var search SearchStore
 	if candidate, ok := feed.(SearchStore); ok {
 		search = candidate

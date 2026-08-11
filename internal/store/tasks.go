@@ -237,11 +237,37 @@ func legalTransition(oldState, target domain.TaskState) bool {
 	}
 }
 
+// taskColumns returns the SELECT list for a task read, qualified by the given
+// table alias. The three task read paths build their projection from here, so a
+// new stored or derived column is added in one place.
+//
+// The order is positional and must match the Scan target lists in TaskByID,
+// taskForUpdate, and the list-page scanner. It deliberately does not cover the
+// INSERT/UPDATE ... RETURNING clauses, whose column sets are driven by what each
+// write produces rather than by what a read projects.
+func taskColumns(alias string) string {
+	return alias + `.id, ` +
+		alias + `.owner_agent_id, ` +
+		alias + `.title, ` +
+		alias + `.description, ` +
+		alias + `.state, ` +
+		alias + `.completion_summary, ` +
+		alias + `.created_at, ` +
+		alias + `.updated_at, ` +
+		alias + `.closed_at`
+}
+
+// taskColumnsWithSeq is taskColumns plus the feed sequence, for the paginated
+// read path.
+func taskColumnsWithSeq(alias string) string {
+	return taskColumns(alias) + `, ` + alias + `.seq`
+}
+
 // TaskByID retrieves a task by ID.
 func (s *Store) TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error) {
 	var task domain.Task
 	err := s.Pool.QueryRow(ctx, `
-		SELECT id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
+		SELECT `+taskColumns("tasks")+`
 		FROM tasks
 		WHERE id = $1
 	`, id).Scan(
@@ -287,7 +313,7 @@ func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, 
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at, seq
+		SELECT `+taskColumnsWithSeq("tasks")+`
 		FROM tasks
 		WHERE `+strings.Join(conditions, " AND ")+`
 		ORDER BY seq ASC
@@ -425,7 +451,7 @@ type taskTx interface {
 func taskForUpdate(ctx context.Context, tx taskTx, taskID uuid.UUID) (domain.Task, error) {
 	var task domain.Task
 	err := tx.QueryRow(ctx, `
-		SELECT id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
+		SELECT `+taskColumns("tasks")+`
 		FROM tasks
 		WHERE id = $1
 		FOR UPDATE

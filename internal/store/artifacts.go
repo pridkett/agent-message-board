@@ -162,7 +162,7 @@ func (s *Store) listArtifacts(ctx context.Context, opts ArtifactListOptions) (Ar
 	}
 
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id, author_agent_id, title, kind, media_type, content, ref, content_sha256, task_id, origin_post_id, metadata, created_at, seq
+		SELECT `+artifactColumnsWithSeq("artifacts")+`
 		FROM artifacts
 		WHERE `+strings.Join(conditions, " AND ")+`
 		ORDER BY seq ASC
@@ -174,9 +174,34 @@ func (s *Store) listArtifacts(ctx context.Context, opts ArtifactListOptions) (Ar
 	return scanArtifactPage(rows, limit, opts.Cursor.Stream, opts.Cursor.Seq)
 }
 
+// artifactColumns returns the SELECT list for an artifact read, qualified by the
+// given table alias, so a new stored or derived column is added in one place.
+//
+// The order is positional and must match scanArtifactRows; artifactColumnsWithSeq
+// appends seq and must match scanArtifactWithSeq.
+func artifactColumns(alias string) string {
+	return alias + `.id, ` +
+		alias + `.author_agent_id, ` +
+		alias + `.title, ` +
+		alias + `.kind, ` +
+		alias + `.media_type, ` +
+		alias + `.content, ` +
+		alias + `.ref, ` +
+		alias + `.content_sha256, ` +
+		alias + `.task_id, ` +
+		alias + `.origin_post_id, ` +
+		alias + `.metadata, ` +
+		alias + `.created_at`
+}
+
+// artifactColumnsWithSeq is artifactColumns plus the feed sequence.
+func artifactColumnsWithSeq(alias string) string {
+	return artifactColumns(alias) + `, ` + alias + `.seq`
+}
+
 func artifactByID(ctx context.Context, q artifactQuerier, id uuid.UUID) (domain.Artifact, error) {
 	return scanArtifactRows(q.QueryRow(ctx, `
-		SELECT id, author_agent_id, title, kind, media_type, content, ref, content_sha256, task_id, origin_post_id, metadata, created_at
+		SELECT `+artifactColumns("artifacts")+`
 		FROM artifacts
 		WHERE id = $1
 	`, id))
