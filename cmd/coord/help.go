@@ -21,6 +21,9 @@ type cmdHelp struct {
 
 const globalFlagsBlock = `  --server URL     Base URL of the target server (overrides profile).
   --profile NAME   Select a named profile from the config file.
+  --project P      Scope writes and reads to a project (UUID or name). Default
+                   is the project derived from the current git repository.
+  --no-project     Do not attach or filter by any project.
   --config PATH    Alternate config file (default $XDG_CONFIG_HOME/coord/config.json).
   --json           Force JSON output even on a TTY.
   --no-json        Force human output even when piped.

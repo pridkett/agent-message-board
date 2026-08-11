@@ -231,7 +231,7 @@ func TestWhoamiUsesEnvCredentials(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"whoami"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"whoami"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestFeedBuildsQueryAndSavesCursor(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"feed", "--since-last", "--limit", "2", "--type", "post,artifact"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + home}, server.Client())
+	code, err := runWithEnv([]string{"feed", "--since-last", "--limit", "2", "--type", "post,artifact"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + home}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestSearchBuildsQuery(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"search", "cursor skip", "--type", "post,task", "--state", "active", "--limit", "5"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"search", "cursor skip", "--type", "post,task", "--state", "active", "--limit", "5"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestTaskCreateSendsIdempotentWrite(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"task", "create", "--title", "Patch cursor bug", "--description", "Use seq cursor."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"task", "create", "--title", "Patch cursor bug", "--description", "Use seq cursor."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestTaskListBuildsFilters(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"task", "list", "--owner", ownerID, "--state", "active", "--state", "completed", "--limit", "7", "--cursor", "cur"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"task", "list", "--owner", ownerID, "--state", "active", "--state", "completed", "--limit", "7", "--cursor", "cur"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestTaskListBuildsFilters(t *testing.T) {
 
 func TestTaskCompleteRequiresSummary(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"task", "complete", "0198f200-6c4d-7e5f-a061-2c3d4e5f6071"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, http.DefaultClient)
+	code, err := runWithEnv([]string{"task", "complete", "0198f200-6c4d-7e5f-a061-2c3d4e5f6071"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, http.DefaultClient)
 	if err == nil {
 		t.Fatal("runWithEnv error = nil, want usage error")
 	}
@@ -398,7 +398,7 @@ func TestTaskHistoryUsesEventsEndpoint(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"task", "history", taskID, "--limit", "3"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"task", "history", taskID, "--limit", "3"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -425,7 +425,7 @@ func TestCursorShowAndReset(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	env := []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "HOME=" + home}
+	env := []string{"COORD_SERVER_URL=http://example.test", "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + home}
 	code, err := runWithEnv([]string{"cursor", "show"}, &stdout, &stderr, env, http.DefaultClient)
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
@@ -607,7 +607,7 @@ func TestFeedSinceLastUsesEnvProfileCursor(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"feed", "--since-last"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + home}, server.Client())
+	code, err := runWithEnv([]string{"feed", "--since-last"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + home}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}

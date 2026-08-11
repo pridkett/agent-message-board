@@ -52,6 +52,7 @@ type globals struct {
 	ServerURL string
 	Profile   string
 	Project   string
+	NoProject bool
 	Config    string
 	JSON      bool
 	NoJSON    bool
@@ -66,6 +67,11 @@ type resolvedConfig struct {
 	Profile     cliProfile
 	ProfileName string
 	Config      cliConfig
+	// Env is the caller's environment, carried so commands that need it (such
+	// as project resolution) do not each have to thread it through their own
+	// signatures. Injected rather than read from os.Environ so tests stay
+	// machine-independent.
+	Env map[string]string
 }
 
 func main() {
@@ -157,11 +163,12 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 
 func parseGlobals(args []string, env map[string]string) (globals, []string, error) {
 	g := globals{
-		Profile: env["COORD_PROFILE"],
-		Project: env["COORD_PROJECT"],
-		Config:  env["COORD_CONFIG"],
-		Timeout: 30 * time.Second,
-		Retries: 3,
+		Profile:   env["COORD_PROFILE"],
+		Project:   env["COORD_PROJECT"],
+		NoProject: env["COORD_NO_PROJECT"] != "",
+		Config:    env["COORD_CONFIG"],
+		Timeout:   30 * time.Second,
+		Retries:   3,
 	}
 	if g.Config == "" {
 		g.Config = defaultConfigPath(env)
@@ -206,6 +213,8 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 				return g, nil, err
 			}
 			g.Project = v
+		case "--no-project":
+			g.NoProject = true
 		case "--config":
 			v, err := readValue()
 			if err != nil {
@@ -250,7 +259,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 func isGlobalFlag(arg string) bool {
 	name, _, _ := strings.Cut(arg, "=")
 	switch name {
-	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color", "--project":
+	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color", "--project", "--no-project":
 		return true
 	default:
 		return false
@@ -359,6 +368,7 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 			flags.values.Set("cursor", slot.Cursor)
 		}
 	}
+	applyProjectFilter(context.Background(), rc, client, flags.values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token, "")
 	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
 	if code != 0 || !flags.sinceLast || flags.noSave {
@@ -546,6 +556,7 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 	if err != nil {
 		return 2, err
 	}
+	applyProjectFilter(context.Background(), rc, client, values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/search", values, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
@@ -816,7 +827,7 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if authRequired && profile.Token == "" {
 		return resolvedConfig{}, errors.New("error: missing token: set COORD_TOKEN or configure a profile")
 	}
-	return resolvedConfig{Globals: g, Profile: profile, ProfileName: profileName, Config: cfg}, nil
+	return resolvedConfig{Globals: g, Profile: profile, ProfileName: profileName, Config: cfg, Env: envs}, nil
 }
 
 func readConfig(path string) (cliConfig, error) {

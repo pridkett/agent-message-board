@@ -2319,7 +2319,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		switch key {
-		case "q", "type", "author", "task", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor":
+		case "q", "type", "author", "task", "project", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor":
 		default:
 			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}

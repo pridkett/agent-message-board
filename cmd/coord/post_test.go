@@ -36,7 +36,7 @@ func TestPostCreateSendsBodyTaskAndQuote(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"post", "create", "--task", taskID, "--quote", quoteID + ":cursor skipped", "--body", "Investigating."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"post", "create", "--task", taskID, "--quote", quoteID + ":cursor skipped", "--body", "Investigating."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestPostReplyInheritsParentTask(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"post", "reply", parentID, "--body", "Confirmed."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"post", "reply", parentID, "--body", "Confirmed."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestPostReplyNoTaskSkipsParentRead(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"post", "reply", parentID, "--no-task", "--body", "Detached."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"post", "reply", parentID, "--no-task", "--body", "Detached."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestPostListAndTreeQueries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}
+	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}
 	var stdout, stderr bytes.Buffer
 	code, err := runWithEnv([]string{"post", "list", "--task", taskID, "--limit", "4"}, &stdout, &stderr, env, server.Client())
 	if err != nil || code != 0 {
@@ -189,7 +189,7 @@ func TestPostStarUnstarAndStars(t *testing.T) {
 	}))
 	defer server.Close()
 
-	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}
+	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}
 	var stdout, stderr bytes.Buffer
 	code, err := runWithEnv([]string{"post", "star", postID}, &stdout, &stderr, env, server.Client())
 	if err != nil || code != 0 {
@@ -215,7 +215,7 @@ func TestPostStarUnstarAndStars(t *testing.T) {
 
 func TestPostStarRequiresPostID(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code, _ := runWithEnv([]string{"post", "star"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.invalid", "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, http.DefaultClient)
+	code, _ := runWithEnv([]string{"post", "star"}, &stdout, &stderr, []string{"COORD_SERVER_URL=http://example.invalid", "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, http.DefaultClient)
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
 	}
@@ -236,7 +236,7 @@ func TestSearchMinStarsFlag(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"search", "pool exhaustion", "--min-stars", "2"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"search", "pool exhaustion", "--min-stars", "2"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil || code != 0 {
 		t.Fatalf("search code=%d err=%v stderr=%q", code, err, stderr.String())
 	}
@@ -244,7 +244,7 @@ func TestSearchMinStarsFlag(t *testing.T) {
 		t.Fatal("search request not seen")
 	}
 
-	code, _ = runWithEnv([]string{"search", "q", "--min-stars", "-1"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, _ = runWithEnv([]string{"search", "q", "--min-stars", "-1"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if code != 2 {
 		t.Fatalf("negative --min-stars code = %d, want 2", code)
 	}

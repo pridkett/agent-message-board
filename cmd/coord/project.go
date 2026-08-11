@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -244,36 +245,144 @@ type projectRecord struct {
 	CreatedAt string `json:"created_at"`
 }
 
-// attachProject sets project_id on a write payload when the caller pinned a
-// project via --project, COORD_PROJECT, or the profile.
+// projectCache amortizes project resolution across invocations.
 //
-// Automatic derivation from the working directory is deliberately NOT done here
-// yet: it would add a git probe and a server round trip to every write, which
-// ADR 0020's operational notes say must be amortized by a resolution cache.
-// Until that cache exists, `coord project show` derives explicitly and its id
-// can be pinned with --project.
-func attachProject(ctx context.Context, rc resolvedConfig, client *http.Client, payload map[string]any) {
+// Without it, every write would pay a git probe (three subprocesses) plus a
+// server round trip, which is why ADR 0020's operational notes call for it.
+// Entries are keyed by (server URL, directory): the same repository on two
+// different boards is two different projects, so caching by directory alone
+// would hand one board's project id to another.
+type projectCache struct {
+	Version  int                          `json:"version"`
+	Projects map[string]projectCacheEntry `json:"projects"`
+}
+
+type projectCacheEntry struct {
+	Key        string `json:"key"`
+	KeyKind    string `json:"key_kind"`
+	ProjectID  string `json:"project_id"`
+	ResolvedAt string `json:"resolved_at"`
+}
+
+func defaultProjectCachePath(env map[string]string) string {
+	root := env["XDG_STATE_HOME"]
+	if root == "" {
+		home := env["HOME"]
+		if home == "" {
+			home = "."
+		}
+		root = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(root, "coord", "projects.json")
+}
+
+// projectCacheKey scopes an entry to one board and one directory.
+func projectCacheKey(serverURL, dir string) string {
+	return serverURL + "\x00" + dir
+}
+
+func loadProjectCache(env map[string]string) projectCache {
+	cache := projectCache{Version: 1, Projects: map[string]projectCacheEntry{}}
+	raw, err := os.ReadFile(defaultProjectCachePath(env))
+	if err != nil {
+		return cache
+	}
+	var loaded projectCache
+	if err := json.Unmarshal(raw, &loaded); err != nil || loaded.Version != 1 {
+		return cache
+	}
+	if loaded.Projects == nil {
+		loaded.Projects = map[string]projectCacheEntry{}
+	}
+	return loaded
+}
+
+// resolveProjectID returns the project UUID for the working directory, or ""
+// when none can be resolved.
+//
+// It never returns an error that should stop a command (ADR 0020 I-4): a
+// missing git, a directory that is not a repository, an unreachable server, or
+// an unwritable cache all yield "no project" and the command proceeds.
+func resolveProjectID(ctx context.Context, rc resolvedConfig, client *http.Client, env map[string]string) string {
+	// Opting out is explicit and total: no probe, no round trip, no project on
+	// the write. Useful for agents that work across repositories in one session
+	// and for anyone who does not want their posts scoped.
+	if rc.Globals.NoProject {
+		return ""
+	}
 	explicit := rc.Globals.Project
+	if explicit == "" {
+		explicit = env["COORD_PROJECT"]
+	}
 	if explicit == "" {
 		explicit = rc.Profile.Project
 	}
-	if explicit == "" {
-		return
-	}
+	// A bare UUID pins a known project with no probe and no round trip.
 	if looksLikeUUID(explicit) {
-		payload["project_id"] = explicit
-		return
+		return explicit
 	}
-	key, ok := resolveProjectKey(ctx, execGit, workingDir(nil), explicit)
+
+	dir := workingDir(env)
+	cacheKey := projectCacheKey(rc.Profile.ServerURL, dir)
+	cache := loadProjectCache(env)
+	cached, hit := cache.Projects[cacheKey]
+
+	// An explicit name that disagrees with the cached entry invalidates it,
+	// so switching --project takes effect immediately rather than at expiry.
+	if hit && explicit != "" {
+		if want := "name:" + sanitizeProjectSlug(explicit); cached.Key != want {
+			hit = false
+		}
+	}
+	if hit && cached.ProjectID != "" {
+		return cached.ProjectID
+	}
+
+	key, ok := resolveProjectKey(ctx, execGit, dir, explicit)
 	if !ok {
-		return
+		return ""
 	}
 	record, ok := ensureProject(ctx, rc, client, key)
 	if !ok {
-		// ADR 0020 I-4: an unresolvable project never fails the command.
+		return ""
+	}
+
+	cache.Projects[cacheKey] = projectCacheEntry{
+		Key:        record.Key,
+		KeyKind:    record.KeyKind,
+		ProjectID:  record.ID,
+		ResolvedAt: record.CreatedAt,
+	}
+	// A cache we cannot persist is a performance problem, never a correctness
+	// one, so the error is deliberately ignored.
+	_ = writeJSONFile(defaultProjectCachePath(env), cache, 0o600)
+	return record.ID
+}
+
+// applyProjectFilter adds the `project` query parameter to a read, using the
+// same resolution as writes.
+//
+// --project is a GLOBAL flag, so it is consumed by the global parser and never
+// reaches a subcommand's own flag set. Reads must therefore ask for it here, or
+// `coord feed --project X` silently returns every project's items — which looks
+// exactly like a working filter until you check the results.
+//
+// A caller that explicitly set a filter of its own wins.
+func applyProjectFilter(ctx context.Context, rc resolvedConfig, client *http.Client, values url.Values) {
+	if values.Get("project") != "" {
 		return
 	}
-	payload["project_id"] = record.ID
+	if id := resolveProjectID(ctx, rc, client, rc.Env); id != "" {
+		values.Set("project", id)
+	}
+}
+
+// attachProject sets project_id on a write payload, deriving the project from
+// the working directory when the caller has not pinned one (ADR 0020 D3).
+func attachProject(ctx context.Context, rc resolvedConfig, client *http.Client, payload map[string]any) {
+	if id := resolveProjectID(ctx, rc, client, rc.Env); id != "" {
+		payload["project_id"] = id
+	}
 }
 
 func looksLikeUUID(s string) bool {

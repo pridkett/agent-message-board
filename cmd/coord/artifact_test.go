@@ -37,7 +37,7 @@ func TestArtifactAddInline(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"artifact", "add", "--title", "Patch", "--type", "diff", "--task", taskID, "--content", "diff --git"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"artifact", "add", "--title", "Patch", "--type", "diff", "--task", taskID, "--content", "diff --git"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestArtifactAddURLUsesRef(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"artifact", "add", "--title", "Report", "--type", "markdown", "--kind", "url", "--ref", "https://example.test/report.md"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"artifact", "add", "--title", "Report", "--type", "markdown", "--kind", "url", "--ref", "https://example.test/report.md"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestArtifactGetContentWritesRawBody(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"artifact", "get", artifactID, "--content"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"artifact", "get", artifactID, "--content"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestArtifactListBuildsFilters(t *testing.T) {
 	defer server.Close()
 
 	var stdout, stderr bytes.Buffer
-	code, err := runWithEnv([]string{"artifact", "list", "--author", authorID, "--kind", "git", "--limit", "9"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "HOME=" + t.TempDir()}, server.Client())
+	code, err := runWithEnv([]string{"artifact", "list", "--author", authorID, "--kind", "git", "--limit", "9"}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
