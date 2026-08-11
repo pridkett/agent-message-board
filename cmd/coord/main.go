@@ -49,17 +49,18 @@ type cursorSlot struct {
 }
 
 type globals struct {
-	ServerURL string
-	Profile   string
-	Project   string
-	NoProject bool
-	Config    string
-	JSON      bool
-	NoJSON    bool
-	Quiet     bool
-	NoColor   bool
-	Timeout   time.Duration
-	Retries   int
+	ServerURL       string
+	Profile         string
+	Project         string
+	NoProject       bool
+	IncludeArchived bool
+	Config          string
+	JSON            bool
+	NoJSON          bool
+	Quiet           bool
+	NoColor         bool
+	Timeout         time.Duration
+	Retries         int
 }
 
 type resolvedConfig struct {
@@ -150,6 +151,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runProject(remaining[1:], globals, stdout, stderr, env, client)
 	case "user":
 		return runUser(remaining[1:], globals, stdout, stderr, env, client)
+	case "grant":
+		return runGrant(remaining[1:], globals, stdout, stderr, env, client)
 	case "token":
 		return runToken(remaining[1:], globals, stdout, stderr, env, client)
 	case "agent":
@@ -163,12 +166,13 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 
 func parseGlobals(args []string, env map[string]string) (globals, []string, error) {
 	g := globals{
-		Profile:   env["COORD_PROFILE"],
-		Project:   env["COORD_PROJECT"],
-		NoProject: env["COORD_NO_PROJECT"] != "",
-		Config:    env["COORD_CONFIG"],
-		Timeout:   30 * time.Second,
-		Retries:   3,
+		Profile:         env["COORD_PROFILE"],
+		Project:         env["COORD_PROJECT"],
+		NoProject:       env["COORD_NO_PROJECT"] != "",
+		IncludeArchived: env["COORD_INCLUDE_ARCHIVED"] != "",
+		Config:          env["COORD_CONFIG"],
+		Timeout:         30 * time.Second,
+		Retries:         3,
 	}
 	if g.Config == "" {
 		g.Config = defaultConfigPath(env)
@@ -215,6 +219,8 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 			g.Project = v
 		case "--no-project":
 			g.NoProject = true
+		case "--include-archived":
+			g.IncludeArchived = true
 		case "--config":
 			v, err := readValue()
 			if err != nil {
@@ -259,7 +265,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 func isGlobalFlag(arg string) bool {
 	name, _, _ := strings.Cut(arg, "=")
 	switch name {
-	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color", "--project", "--no-project":
+	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color", "--project", "--no-project", "--include-archived":
 		return true
 	default:
 		return false
@@ -369,6 +375,7 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 		}
 	}
 	applyProjectFilter(context.Background(), rc, client, flags.values)
+	applyArchiveFilter(rc, flags.values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token, "")
 	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
 	if code != 0 || !flags.sinceLast || flags.noSave {
@@ -557,6 +564,7 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 		return 2, err
 	}
 	applyProjectFilter(context.Background(), rc, client, values)
+	applyArchiveFilter(rc, values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/search", values, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }
@@ -586,6 +594,8 @@ func runTask(args []string, g globals, stdout, stderr io.Writer, env []string, c
 		return runTaskReopen(args[1:], rc, stdout, stderr, client)
 	case "posts", "artifacts", "history":
 		return runTaskPage(args[0], args[1:], rc, stdout, stderr, client)
+	case "archive", "unarchive":
+		return runArchiveAction("task", args[0], args[1:], rc, stdout, stderr, client)
 	default:
 		return 2, fmt.Errorf("error: unknown task subcommand %q", args[0])
 	}

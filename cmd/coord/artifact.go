@@ -38,6 +38,8 @@ func runArtifact(args []string, g globals, stdout, stderr io.Writer, env []strin
 		return runArtifactGet(args[1:], rc, stdout, stderr, client)
 	case "list":
 		return runArtifactList(args[1:], rc, stdout, stderr, client)
+	case "archive", "unarchive":
+		return runArchiveAction("artifact", args[0], args[1:], rc, stdout, stderr, client)
 	default:
 		return 2, fmt.Errorf("error: unknown artifact subcommand %q", args[0])
 	}

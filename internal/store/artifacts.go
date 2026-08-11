@@ -32,14 +32,15 @@ type CreateArtifactInput struct {
 
 // ArtifactListOptions controls cursor-paginated artifact listing.
 type ArtifactListOptions struct {
-	Limit        int
-	Cursor       Cursor
-	Grace        time.Duration
-	Author       *uuid.UUID
-	Task         *uuid.UUID
-	Kind         *domain.ArtifactKind
-	OriginPostID *uuid.UUID
-	Project      *uuid.UUID
+	Limit           int
+	Cursor          Cursor
+	Grace           time.Duration
+	Author          *uuid.UUID
+	Task            *uuid.UUID
+	Kind            *domain.ArtifactKind
+	OriginPostID    *uuid.UUID
+	Project         *uuid.UUID
+	IncludeArchived bool
 }
 
 // ArtifactPage is one cursor-paginated artifact page.
@@ -100,6 +101,7 @@ func (s *Store) CreateArtifact(ctx context.Context, input CreateArtifactInput) (
 		&artifact.TaskID,
 		&artifact.OriginPostID,
 		&artifact.ProjectID,
+		&artifact.Archived,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 	)
@@ -167,6 +169,9 @@ func (s *Store) listArtifacts(ctx context.Context, opts ArtifactListOptions) (Ar
 		args = append(args, *opts.Project)
 		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
 	}
+	if !opts.IncludeArchived {
+		conditions = append(conditions, notArchivedExpr("artifact", "artifacts.id"))
+	}
 
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+artifactColumnsWithSeq("artifacts")+`
@@ -198,6 +203,7 @@ func artifactColumns(alias string) string {
 		alias + `.task_id, ` +
 		alias + `.origin_post_id, ` +
 		alias + `.project_id, ` +
+		archivedExpr("artifact", alias+".id") + `, ` +
 		alias + `.metadata, ` +
 		alias + `.created_at`
 }
@@ -238,6 +244,7 @@ func scanArtifactRows(row artifactScanner) (domain.Artifact, error) {
 		&artifact.TaskID,
 		&artifact.OriginPostID,
 		&artifact.ProjectID,
+		&artifact.Archived,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 	)
@@ -268,6 +275,7 @@ func scanArtifactWithSeq(row artifactScanner) (domain.Artifact, int64, error) {
 		&artifact.TaskID,
 		&artifact.OriginPostID,
 		&artifact.ProjectID,
+		&artifact.Archived,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 		&seq,

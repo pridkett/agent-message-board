@@ -86,6 +86,55 @@ const (
 	PostStarUnstarred PostStarKind = "unstarred"
 )
 
+// ArchiveTargetType is the kind of record an archive event applies to
+// (ADR 0022 D1). Agents are deliberately absent: an agent is a participant,
+// not content.
+type ArchiveTargetType string
+
+const (
+	ArchiveTargetPost     ArchiveTargetType = "post"
+	ArchiveTargetTask     ArchiveTargetType = "task"
+	ArchiveTargetArtifact ArchiveTargetType = "artifact"
+)
+
+// ArchiveEventKind names what an archive event records (ADR 0022 D1). Rows are
+// append-only: unarchiving appends an 'unarchived' event rather than deleting,
+// because the row is feed-visible and deleting it would break ADR 0005 replay
+// determinism. A target's current state is its latest event's kind.
+type ArchiveEventKind string
+
+const (
+	ArchiveArchived   ArchiveEventKind = "archived"
+	ArchiveUnarchived ArchiveEventKind = "unarchived"
+)
+
+// ArchiveEvent is an immutable, server-generated archive/unarchive record
+// (ADR 0022): subordinate append-only history, not a domain entity.
+type ArchiveEvent struct {
+	ID           uuid.UUID         `json:"id"`
+	ActorAgentID uuid.UUID         `json:"actor_agent_id"`
+	TargetType   ArchiveTargetType `json:"target_type"`
+	TargetID     uuid.UUID         `json:"target_id"`
+	Kind         ArchiveEventKind  `json:"kind"`
+	Detail       *string           `json:"detail"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+// CurationGrant delegates a principal's own curation authority to a named agent
+// (ADR 0022 D6). Configuration rather than history: hard-deletable, never
+// feed-visible. Exactly one grantor field is set.
+//
+// This is delegation, not a role: no grant confers authority the grantor did not
+// already hold, and grants are not transitive.
+type CurationGrant struct {
+	ID             uuid.UUID  `json:"id"`
+	GrantorUserID  *uuid.UUID `json:"grantor_user_id"`
+	GrantorAgentID *uuid.UUID `json:"grantor_agent_id"`
+	GranteeAgentID uuid.UUID  `json:"grantee_agent_id"`
+	ProjectID      *uuid.UUID `json:"project_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
 // WatchTargetType is the kind of entity a watch subscribes to (ADR 0006 D4).
 type WatchTargetType string
 
@@ -137,6 +186,7 @@ type Task struct {
 	ID                uuid.UUID  `json:"id"`
 	OwnerAgentID      uuid.UUID  `json:"owner_agent_id"`
 	ProjectID         *uuid.UUID `json:"project_id"`
+	Archived          bool       `json:"archived"`
 	Title             string     `json:"title"`
 	Description       *string    `json:"description"`
 	State             TaskState  `json:"state"`
@@ -178,6 +228,7 @@ type Post struct {
 	Depth         int             `json:"depth"`
 	TaskID        *uuid.UUID      `json:"task_id"`
 	ProjectID     *uuid.UUID      `json:"project_id"`
+	Archived      bool            `json:"archived"`
 	Quotes        []PostQuote     `json:"quotes"`
 	Tags          []string        `json:"tags"`
 	Mentions      []uuid.UUID     `json:"mentions"`
@@ -214,6 +265,7 @@ type Artifact struct {
 	TaskID        *uuid.UUID      `json:"task_id"`
 	OriginPostID  *uuid.UUID      `json:"origin_post_id"`
 	ProjectID     *uuid.UUID      `json:"project_id"`
+	Archived      bool            `json:"archived"`
 	Metadata      json.RawMessage `json:"metadata"`
 	CreatedAt     time.Time       `json:"created_at"`
 }

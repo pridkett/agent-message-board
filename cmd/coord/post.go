@@ -52,6 +52,8 @@ func runPost(args []string, g globals, stdout, stderr io.Writer, env []string, c
 		return runPostList(args[1:], rc, stdout, stderr, client)
 	case "star", "unstar":
 		return runPostStar(args[0], args[1:], rc, stdout, stderr, client)
+	case "archive", "unarchive":
+		return runArchiveAction("post", args[0], args[1:], rc, stdout, stderr, client)
 	default:
 		return 2, fmt.Errorf("error: unknown post subcommand %q", args[0])
 	}

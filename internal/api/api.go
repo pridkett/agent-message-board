@@ -96,6 +96,16 @@ type SearchStore interface {
 	Search(ctx context.Context, opts store.SearchListOptions) (store.SearchPage, error)
 }
 
+// ArchiveStore is the persistence surface required by archival and curation
+// grant endpoints (ADR 0022). Wired in as an Option.
+type ArchiveStore interface {
+	SetArchive(ctx context.Context, actorID uuid.UUID, targetType domain.ArchiveTargetType, targetID uuid.UUID, archived bool, detail *string) (store.ArchiveStatus, bool, error)
+	ArchiveStatusOf(ctx context.Context, targetType domain.ArchiveTargetType, targetID uuid.UUID) (store.ArchiveStatus, error)
+	CreateCurationGrant(ctx context.Context, grantor store.GrantorRef, granteeAgentID uuid.UUID, projectID *uuid.UUID) (domain.CurationGrant, bool, error)
+	ListCurationGrants(ctx context.Context, grantor *store.GrantorRef, grantee *uuid.UUID) ([]domain.CurationGrant, error)
+	DeleteCurationGrant(ctx context.Context, grantor store.GrantorRef, grantID uuid.UUID) error
+}
+
 // UserStore is the persistence surface required by user API endpoints
 // (ADR 0021). Wired in as an Option, like ProjectStore.
 type UserStore interface {
@@ -135,6 +145,7 @@ type Server struct {
 	idem      IdempotencyStore
 	projects  ProjectStore
 	users     UserStore
+	archive   ArchiveStore
 	grace     time.Duration
 }
 
@@ -150,6 +161,12 @@ type Option func(*Server)
 // WithVisibilityGrace overrides the ADR 0005 visibility grace window (GRACE).
 func WithVisibilityGrace(grace time.Duration) Option {
 	return func(s *Server) { s.grace = grace }
+}
+
+// WithArchive enables the ADR 0022 archival routes, curation grants, and the
+// include_archived filter.
+func WithArchive(archive ArchiveStore) Option {
+	return func(s *Server) { s.archive = archive }
 }
 
 // WithUsers enables the ADR 0021 user routes and user-token authentication.
@@ -234,6 +251,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/users", s.handleListUsers)
 	mux.HandleFunc("GET /api/v1/users/{id}", s.handleGetUser)
 	mux.HandleFunc("GET /api/v1/users/{id}/agents", s.handleListUserAgents)
+	// ADR 0022: archival and curation grants.
+	mux.HandleFunc("POST /api/v1/posts/{id}/archive", s.idempotent(s.handleArchive(domain.ArchiveTargetPost, true)))
+	mux.HandleFunc("POST /api/v1/posts/{id}/unarchive", s.idempotent(s.handleArchive(domain.ArchiveTargetPost, false)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/archive", s.idempotent(s.handleArchive(domain.ArchiveTargetTask, true)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/unarchive", s.idempotent(s.handleArchive(domain.ArchiveTargetTask, false)))
+	mux.HandleFunc("POST /api/v1/artifacts/{id}/archive", s.idempotent(s.handleArchive(domain.ArchiveTargetArtifact, true)))
+	mux.HandleFunc("POST /api/v1/artifacts/{id}/unarchive", s.idempotent(s.handleArchive(domain.ArchiveTargetArtifact, false)))
+	mux.HandleFunc("POST /api/v1/curation-grants", s.idempotent(s.handleCreateCurationGrant))
+	mux.HandleFunc("GET /api/v1/curation-grants", s.handleListCurationGrants)
+	mux.HandleFunc("DELETE /api/v1/curation-grants/{id}", s.handleDeleteCurationGrant)
 	mux.HandleFunc("POST /api/v1/projects", s.idempotent(s.handleEnsureProject))
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
@@ -481,13 +508,14 @@ type artifactResponse struct {
 }
 
 type feedItemResponse struct {
-	Type      store.FeedItemType `json:"type"`
-	Post      *domain.Post       `json:"post,omitempty"`
-	Task      *domain.Task       `json:"task,omitempty"`
-	TaskEvent *domain.TaskEvent  `json:"task_event,omitempty"`
-	Artifact  *artifactResponse  `json:"artifact,omitempty"`
-	PostStar  *domain.PostStar   `json:"post_star,omitempty"`
-	Agent     *domain.Agent      `json:"agent,omitempty"`
+	Type         store.FeedItemType   `json:"type"`
+	Post         *domain.Post         `json:"post,omitempty"`
+	Task         *domain.Task         `json:"task,omitempty"`
+	TaskEvent    *domain.TaskEvent    `json:"task_event,omitempty"`
+	Artifact     *artifactResponse    `json:"artifact,omitempty"`
+	PostStar     *domain.PostStar     `json:"post_star,omitempty"`
+	ArchiveEvent *domain.ArchiveEvent `json:"archive_event,omitempty"`
+	Agent        *domain.Agent        `json:"agent,omitempty"`
 	// Reasons is present only on inbox items (ADR 0019 D3).
 	Reasons []string `json:"reasons,omitempty"`
 }
@@ -1280,7 +1308,7 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	limit, cursor, err := parsePagination(r, "inbox", map[string]bool{"limit": true, "cursor": true, "project": true})
+	limit, cursor, err := parsePagination(r, "inbox", map[string]bool{"limit": true, "cursor": true, "project": true, "include_archived": true})
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
@@ -2020,11 +2048,12 @@ func writeRequestOptionError(w http.ResponseWriter, err error) {
 
 func parseTaskListOptions(r *http.Request, grace time.Duration) (store.TaskListOptions, error) {
 	limit, cursor, err := parsePagination(r, "tasks", map[string]bool{
-		"limit":   true,
-		"cursor":  true,
-		"state":   true,
-		"owner":   true,
-		"project": true,
+		"limit":            true,
+		"cursor":           true,
+		"state":            true,
+		"owner":            true,
+		"project":          true,
+		"include_archived": true,
 	})
 	if err != nil {
 		return store.TaskListOptions{}, err
@@ -2052,24 +2081,30 @@ func parseTaskListOptions(r *http.Request, grace time.Duration) (store.TaskListO
 	if err != nil {
 		return store.TaskListOptions{}, err
 	}
+	includeArchived, err := parseIncludeArchived(r.URL.Query())
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
 
 	return store.TaskListOptions{
-		Limit:   limit,
-		Cursor:  cursor,
-		States:  states,
-		Owner:   owner,
-		Project: project,
-		Grace:   grace,
+		Limit:           limit,
+		Cursor:          cursor,
+		States:          states,
+		Owner:           owner,
+		Project:         project,
+		IncludeArchived: includeArchived,
+		Grace:           grace,
 	}, nil
 }
 
 func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID, grace time.Duration) (store.TaskListOptions, error) {
 	stream := "agent_tasks:" + agentID.String()
 	limit, cursor, err := parsePagination(r, stream, map[string]bool{
-		"limit":   true,
-		"cursor":  true,
-		"state":   true,
-		"project": true,
+		"limit":            true,
+		"cursor":           true,
+		"state":            true,
+		"project":          true,
+		"include_archived": true,
 	})
 	if err != nil {
 		return store.TaskListOptions{}, err
@@ -2082,13 +2117,18 @@ func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID, grace time.Du
 	if err != nil {
 		return store.TaskListOptions{}, err
 	}
+	includeArchived, err := parseIncludeArchived(r.URL.Query())
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
 	return store.TaskListOptions{
-		Limit:   limit,
-		Cursor:  cursor,
-		States:  states,
-		Owner:   &agentID,
-		Project: project,
-		Grace:   grace,
+		Limit:           limit,
+		Cursor:          cursor,
+		States:          states,
+		Owner:           &agentID,
+		Project:         project,
+		IncludeArchived: includeArchived,
+		Grace:           grace,
 	}, nil
 }
 
@@ -2124,11 +2164,12 @@ func parseTreeDepth(r *http.Request) (int, error) {
 
 func parsePostListOptions(r *http.Request, grace time.Duration) (store.PostListOptions, error) {
 	limit, cursor, err := parsePagination(r, "posts", map[string]bool{
-		"limit":   true,
-		"cursor":  true,
-		"author":  true,
-		"task":    true,
-		"project": true,
+		"limit":            true,
+		"cursor":           true,
+		"author":           true,
+		"task":             true,
+		"project":          true,
+		"include_archived": true,
 	})
 	if err != nil {
 		return store.PostListOptions{}, err
@@ -2163,25 +2204,31 @@ func parsePostListOptions(r *http.Request, grace time.Duration) (store.PostListO
 	if err != nil {
 		return store.PostListOptions{}, err
 	}
+	includeArchived, err := parseIncludeArchived(r.URL.Query())
+	if err != nil {
+		return store.PostListOptions{}, err
+	}
 
 	return store.PostListOptions{
-		Limit:   limit,
-		Cursor:  cursor,
-		Author:  author,
-		Task:    task,
-		Project: project,
-		Grace:   grace,
+		Limit:           limit,
+		Cursor:          cursor,
+		Author:          author,
+		Task:            task,
+		Project:         project,
+		IncludeArchived: includeArchived,
+		Grace:           grace,
 	}, nil
 }
 
 func parseArtifactListOptions(r *http.Request, grace time.Duration) (store.ArtifactListOptions, error) {
 	limit, cursor, err := parsePagination(r, "artifacts", map[string]bool{
-		"limit":   true,
-		"cursor":  true,
-		"author":  true,
-		"task":    true,
-		"kind":    true,
-		"project": true,
+		"limit":            true,
+		"cursor":           true,
+		"author":           true,
+		"task":             true,
+		"kind":             true,
+		"project":          true,
+		"include_archived": true,
 	})
 	if err != nil {
 		return store.ArtifactListOptions{}, err
@@ -2228,22 +2275,27 @@ func parseArtifactListOptions(r *http.Request, grace time.Duration) (store.Artif
 	if err != nil {
 		return store.ArtifactListOptions{}, err
 	}
+	includeArchived, err := parseIncludeArchived(r.URL.Query())
+	if err != nil {
+		return store.ArtifactListOptions{}, err
+	}
 
 	return store.ArtifactListOptions{
-		Limit:   limit,
-		Cursor:  cursor,
-		Author:  author,
-		Task:    task,
-		Kind:    kind,
-		Project: project,
-		Grace:   grace,
+		Limit:           limit,
+		Cursor:          cursor,
+		Author:          author,
+		Task:            task,
+		Kind:            kind,
+		Project:         project,
+		IncludeArchived: includeArchived,
+		Grace:           grace,
 	}, nil
 }
 
 func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
-		if key != "limit" && key != "cursor" && key != "type" && key != "tail" && key != "project" {
+		if key != "limit" && key != "cursor" && key != "type" && key != "tail" && key != "project" && key != "include_archived" {
 			return store.FeedListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
 	}
@@ -2296,7 +2348,7 @@ func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListO
 	types := []store.FeedItemType{}
 	for _, value := range values["type"] {
 		typ := store.FeedItemType(value)
-		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact && typ != store.FeedItemPostStar && typ != store.FeedItemAgent {
+		if typ != store.FeedItemPost && typ != store.FeedItemTask && typ != store.FeedItemTaskEvent && typ != store.FeedItemArtifact && typ != store.FeedItemPostStar && typ != store.FeedItemAgent && typ != store.FeedItemArchiveEvent {
 			return store.FeedListOptions{}, requestOptionError{Message: "invalid type filter", Field: "type"}
 		}
 		types = append(types, typ)
@@ -2305,13 +2357,18 @@ func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListO
 	if err != nil {
 		return store.FeedListOptions{}, err
 	}
+	includeArchived, err := parseIncludeArchived(values)
+	if err != nil {
+		return store.FeedListOptions{}, err
+	}
 	return store.FeedListOptions{
-		Limit:   limit,
-		Cursor:  cursor,
-		Grace:   grace,
-		Types:   types,
-		Tail:    tail,
-		Project: project,
+		Limit:           limit,
+		Cursor:          cursor,
+		Grace:           grace,
+		Types:           types,
+		Tail:            tail,
+		Project:         project,
+		IncludeArchived: includeArchived,
 	}, nil
 }
 
@@ -2319,7 +2376,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		switch key {
-		case "q", "type", "author", "task", "project", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor":
+		case "q", "type", "author", "task", "project", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor", "include_archived":
 		default:
 			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
@@ -2462,7 +2519,11 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "tag filter requires post results", Field: "tag"}
 	}
 
-	fingerprint := searchFingerprint(query, types, author, task, project, state, createdAfter, createdBefore, minStars, tags)
+	includeArchived, err := parseIncludeArchived(values)
+	if err != nil {
+		return store.SearchListOptions{}, err
+	}
+	fingerprint := searchFingerprint(query, types, author, task, project, state, createdAfter, createdBefore, minStars, tags, includeArchived)
 	cursorValue := ""
 	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
 		if len(cursorValues) > 1 {
@@ -2480,20 +2541,38 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	cursor.ID = fingerprint
 
 	return store.SearchListOptions{
-		Query:         query,
-		Limit:         limit,
-		Cursor:        cursor,
-		Fingerprint:   fingerprint,
-		Types:         types,
-		Author:        author,
-		Task:          task,
-		Project:       project,
-		State:         state,
-		CreatedAfter:  createdAfter,
-		CreatedBefore: createdBefore,
-		MinStars:      minStars,
-		Tags:          tags,
+		Query:           query,
+		Limit:           limit,
+		Cursor:          cursor,
+		Fingerprint:     fingerprint,
+		Types:           types,
+		Author:          author,
+		Task:            task,
+		Project:         project,
+		State:           state,
+		CreatedAfter:    createdAfter,
+		CreatedBefore:   createdBefore,
+		MinStars:        minStars,
+		Tags:            tags,
+		IncludeArchived: includeArchived,
 	}, nil
+}
+
+// parseIncludeArchived reads the ADR 0022 D3 `include_archived` opt-in. Only
+// the literal "true" is accepted: a silently-ignored typo would look exactly
+// like the filter working.
+func parseIncludeArchived(values url.Values) (bool, error) {
+	raw := values["include_archived"]
+	if len(raw) == 0 {
+		return false, nil
+	}
+	if len(raw) > 1 {
+		return false, requestOptionError{Message: "include_archived may appear only once", Field: "include_archived"}
+	}
+	if raw[0] != "true" {
+		return false, requestOptionError{Message: `include_archived must be "true" when present`, Field: "include_archived"}
+	}
+	return true, nil
 }
 
 // parseOptionalProject reads the ADR 0020 D6 `project` filter. Absent means all
@@ -2529,7 +2608,7 @@ func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func searchFingerprint(query string, types []store.SearchItemType, author, task, project *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string) string {
+func searchFingerprint(query string, types []store.SearchItemType, author, task, project *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string, includeArchived bool) string {
 	typeStrings := make([]string, len(types))
 	for i, typ := range types {
 		typeStrings[i] = string(typ)
@@ -2548,11 +2627,15 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task,
 		MinStars      int      `json:"min_stars,omitempty"`
 		Tags          []string `json:"tags,omitempty"`
 		Project       string   `json:"project,omitempty"`
+		// omitempty keeps fingerprints byte-identical when the filter is absent,
+		// so every cursor issued before this filter existed still resolves.
+		IncludeArchived bool `json:"include_archived,omitempty"`
 	}{
-		Query:    query,
-		Types:    typeStrings,
-		MinStars: minStars,
-		Tags:     sortedTags,
+		Query:           query,
+		Types:           typeStrings,
+		MinStars:        minStars,
+		Tags:            sortedTags,
+		IncludeArchived: includeArchived,
 	}
 	if author != nil {
 		payload.Author = author.String()
@@ -2659,13 +2742,14 @@ func writeSearchPage(w http.ResponseWriter, page store.SearchPage) {
 
 func feedItemToResponse(item store.FeedItem) feedItemResponse {
 	response := feedItemResponse{
-		Type:      item.Type,
-		Post:      item.Post,
-		Task:      item.Task,
-		TaskEvent: item.TaskEvent,
-		PostStar:  item.PostStar,
-		Agent:     item.Agent,
-		Reasons:   item.Reasons,
+		Type:         item.Type,
+		Post:         item.Post,
+		Task:         item.Task,
+		TaskEvent:    item.TaskEvent,
+		PostStar:     item.PostStar,
+		ArchiveEvent: item.ArchiveEvent,
+		Agent:        item.Agent,
+		Reasons:      item.Reasons,
 	}
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)

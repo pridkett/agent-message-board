@@ -44,6 +44,10 @@ type SearchListOptions struct {
 	// Project narrows results to one project (ADR 0020 D6). Nil means all
 	// projects; it never gates visibility (ADR 0020 I-1).
 	Project *uuid.UUID
+	// IncludeArchived opts back in to archived content. Search excludes it by
+	// default (ADR 0022 D3): search is an offset-paginated query, already outside
+	// the ADR 0005 I-2 stream guarantee, so filtering it is safe.
+	IncludeArchived bool
 }
 
 // SearchItem is one canonical payload in a search result page.
@@ -156,6 +160,13 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	}
 
 	var selects []string
+	archived := func(pred string) string {
+		if opts.IncludeArchived {
+			return ""
+		}
+		return "\n\t\t\t\t\tAND " + pred
+	}
+
 	if typeAllowed[SearchItemPost] {
 		selects = append(selects, `
 			SELECT 'post' AS item_type, posts.id, ts_rank(posts.search_vector, query.tsq) AS rank,
@@ -173,7 +184,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR posts.created_at < $6)
 				AND ($9::int <= 0 OR `+starCountExpr("posts")+` >= $9)
-					AND ($11::uuid IS NULL OR posts.project_id = $11)`)
+					AND ($11::uuid IS NULL OR posts.project_id = $11)`+archived(notArchivedExpr("post", "posts.id")))
 	}
 	if typeAllowed[SearchItemTask] {
 		selects = append(selects, `
@@ -190,7 +201,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($4::text IS NULL OR tasks.state = $4)
 				AND ($5::timestamptz IS NULL OR tasks.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR tasks.created_at < $6)
-					AND ($11::uuid IS NULL OR tasks.project_id = $11)`)
+					AND ($11::uuid IS NULL OR tasks.project_id = $11)`+archived(notArchivedExpr("task", "tasks.id")))
 	}
 	if typeAllowed[SearchItemArtifact] {
 		selects = append(selects, `
@@ -204,7 +215,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($3::uuid IS NULL OR artifacts.task_id = $3)
 				AND ($5::timestamptz IS NULL OR artifacts.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR artifacts.created_at < $6)
-					AND ($11::uuid IS NULL OR artifacts.project_id = $11)`)
+					AND ($11::uuid IS NULL OR artifacts.project_id = $11)`+archived(notArchivedExpr("artifact", "artifacts.id")))
 	}
 	if typeAllowed[SearchItemAgent] {
 		selects = append(selects, `

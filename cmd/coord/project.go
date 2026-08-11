@@ -377,6 +377,15 @@ func applyProjectFilter(ctx context.Context, rc resolvedConfig, client *http.Cli
 	}
 }
 
+// applyArchiveFilter forwards --include-archived to reads. Like --project it is
+// a global flag, so it is consumed by the global parser and must be asked for
+// here rather than reaching a subcommand's own flag set.
+func applyArchiveFilter(rc resolvedConfig, values url.Values) {
+	if rc.Globals.IncludeArchived && values.Get("include_archived") == "" {
+		values.Set("include_archived", "true")
+	}
+}
+
 // attachProject sets project_id on a write payload, deriving the project from
 // the working directory when the caller has not pinned one (ADR 0020 D3).
 func attachProject(ctx context.Context, rc resolvedConfig, client *http.Client, payload map[string]any) {

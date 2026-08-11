@@ -23,12 +23,13 @@ type TaskUpdate struct {
 
 // TaskListOptions controls cursor-paginated task listing.
 type TaskListOptions struct {
-	Limit   int
-	Cursor  Cursor
-	States  []domain.TaskState
-	Owner   *uuid.UUID
-	Project *uuid.UUID
-	Grace   time.Duration
+	Limit           int
+	Cursor          Cursor
+	States          []domain.TaskState
+	Owner           *uuid.UUID
+	Project         *uuid.UUID
+	IncludeArchived bool
+	Grace           time.Duration
 }
 
 // TaskPage is one cursor-paginated task page.
@@ -69,6 +70,7 @@ func (s *Store) CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title st
 		&task.ID,
 		&task.OwnerAgentID,
 		&task.ProjectID,
+		&task.Archived,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -117,6 +119,7 @@ func (s *Store) UpdateTask(ctx context.Context, taskID, actorAgentID uuid.UUID, 
 		&task.ID,
 		&task.OwnerAgentID,
 		&task.ProjectID,
+		&task.Archived,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -182,6 +185,7 @@ func (s *Store) transitionTask(ctx context.Context, taskID, actorAgentID uuid.UU
 			&task.ID,
 			&task.OwnerAgentID,
 			&task.ProjectID,
+			&task.Archived,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -200,6 +204,7 @@ func (s *Store) transitionTask(ctx context.Context, taskID, actorAgentID uuid.UU
 			&task.ID,
 			&task.OwnerAgentID,
 			&task.ProjectID,
+			&task.Archived,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -254,6 +259,7 @@ func taskColumns(alias string) string {
 	return alias + `.id, ` +
 		alias + `.owner_agent_id, ` +
 		alias + `.project_id, ` +
+		archivedExpr("task", alias+".id") + `, ` +
 		alias + `.title, ` +
 		alias + `.description, ` +
 		alias + `.state, ` +
@@ -280,6 +286,7 @@ func (s *Store) TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error)
 		&task.ID,
 		&task.OwnerAgentID,
 		&task.ProjectID,
+		&task.Archived,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -322,6 +329,9 @@ func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, 
 		args = append(args, *opts.Project)
 		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
 	}
+	if !opts.IncludeArchived {
+		conditions = append(conditions, notArchivedExpr("task", "tasks.id"))
+	}
 
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+taskColumnsWithSeq("tasks")+`
@@ -348,6 +358,7 @@ func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, 
 			&task.ID,
 			&task.OwnerAgentID,
 			&task.ProjectID,
+			&task.Archived,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -471,6 +482,7 @@ func taskForUpdate(ctx context.Context, tx taskTx, taskID uuid.UUID) (domain.Tas
 		&task.ID,
 		&task.OwnerAgentID,
 		&task.ProjectID,
+		&task.Archived,
 		&task.Title,
 		&task.Description,
 		&task.State,

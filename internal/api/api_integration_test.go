@@ -735,6 +735,8 @@ func cleanupDatabase(t *testing.T, s *store.Store) {
 	_, err := s.Pool.Exec(ctx, `
 		TRUNCATE
 			idempotency_keys,
+			curation_grants,
+			archive_events,
 			watches,
 			artifacts,
 			post_quotes,
@@ -742,7 +744,9 @@ func cleanupDatabase(t *testing.T, s *store.Store) {
 			posts,
 			task_events,
 			tasks,
-			agents
+			agents,
+			projects,
+			users
 		RESTART IDENTITY
 	`)
 	if err != nil {

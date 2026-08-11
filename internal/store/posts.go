@@ -49,6 +49,7 @@ func postColumns(alias string) string {
 		alias + `.depth, ` +
 		alias + `.task_id, ` +
 		alias + `.project_id, ` +
+		archivedExpr("post", alias+".id") + `, ` +
 		alias + `.tags, ` +
 		alias + `.mentions, ` +
 		alias + `.metadata, ` +
@@ -85,6 +86,11 @@ type PostListOptions struct {
 	Author  *uuid.UUID
 	Task    *uuid.UUID
 	Project *uuid.UUID
+	// IncludeArchived opts back in on the list surfaces that filter. It is
+	// deliberately ignored by ListPostTree and ListPostAncestors, which never
+	// filter: removing a mid-chain node would orphan its descendants and break
+	// the parent chain clients rebuild the thread from (ADR 0022 I-7).
+	IncludeArchived bool
 }
 
 // PostPage is one cursor-paginated post page.
@@ -156,7 +162,10 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 	err = tx.QueryRow(ctx, `
 		INSERT INTO posts (id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, project_id, tags, mentions, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, project_id, tags, mentions, metadata, created_at
+		-- FALSE is the archived slot: a post being created cannot already be
+		-- archived, and the literal keeps this scan order identical to the shared
+		-- projection so all three post scan sites stay interchangeable.
+		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, project_id, FALSE, tags, mentions, metadata, created_at
 	`, postID, input.AuthorAgentID, input.Body, input.ParentPostID, rootPostID, depth, input.TaskID, input.ProjectID, tags, mentions, metadata).Scan(
 		&post.ID,
 		&post.AuthorAgentID,
@@ -166,6 +175,7 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 		&post.Depth,
 		&post.TaskID,
 		&post.ProjectID,
+		&post.Archived,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,
@@ -226,6 +236,9 @@ func (s *Store) ListPosts(ctx context.Context, opts PostListOptions) (PostPage, 
 		args = append(args, *opts.Project)
 		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
 	}
+	if !opts.IncludeArchived {
+		conditions = append(conditions, notArchivedExpr("post", "posts.id"))
+	}
 
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+postColumnsWithSeq("posts")+`
@@ -252,6 +265,7 @@ func (s *Store) ListPostReplies(ctx context.Context, opts PostListOptions) (Post
 		WHERE parent_post_id = $1
 			AND seq > $2
 			AND created_at <= now() - $3::interval
+			AND `+repliesArchiveClause(opts)+`
 		ORDER BY seq ASC
 		LIMIT $4
 	`, opts.PostID, opts.Cursor.Seq, opts.Grace, limit+1)
@@ -392,6 +406,7 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 		&post.Depth,
 		&post.TaskID,
 		&post.ProjectID,
+		&post.Archived,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,
@@ -466,6 +481,7 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 		&post.Depth,
 		&post.TaskID,
 		&post.ProjectID,
+		&post.Archived,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,
@@ -511,4 +527,14 @@ func postQuotes(ctx context.Context, q postQuerier, postID uuid.UUID) ([]domain.
 		return nil, fmt.Errorf("store: iterate post quotes: %w", err)
 	}
 	return quotes, nil
+}
+
+// repliesArchiveClause filters archived replies from the direct-children list.
+// The tree and ancestor paths deliberately do NOT use it: filtering a mid-chain
+// node there would orphan every descendant below it (ADR 0022 I-7).
+func repliesArchiveClause(opts PostListOptions) string {
+	if opts.IncludeArchived {
+		return "TRUE"
+	}
+	return notArchivedExpr("post", "posts.id")
 }

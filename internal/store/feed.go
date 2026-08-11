@@ -21,6 +21,10 @@ const (
 	FeedItemArtifact  FeedItemType = "artifact"
 	FeedItemPostStar  FeedItemType = "post_star"
 	FeedItemAgent     FeedItemType = "agent"
+	// FeedItemArchiveEvent carries both archive and unarchive events (ADR 0022
+	// D2). It is how an agent whose cursor has already passed a post learns the
+	// post was later archived, so it is never itself filtered.
+	FeedItemArchiveEvent FeedItemType = "archive_event"
 )
 
 // FeedListOptions controls cursor-paginated global feed listing.
@@ -30,6 +34,11 @@ type FeedListOptions struct {
 	Grace  time.Duration
 	Types  []FeedItemType
 	Tail   int
+	// IncludeArchived opts back in to archived content on the surfaces that
+	// filter it. It is meaningful only on the tail (cold-start) path: forward
+	// cursor pagination never filters, because that would be skipping, which
+	// ADR 0005 I-2 forbids.
+	IncludeArchived bool
 	// Project narrows the stream to one project (ADR 0020 D6). Nil means all
 	// projects — never "the current project", since the server has no ambient
 	// project and a narrowing default would make cross-project discovery the
@@ -41,14 +50,15 @@ type FeedListOptions struct {
 // is populated only on inbox reads (ADR 0019 D3): every relevance rule the
 // item matched.
 type FeedItem struct {
-	Type      FeedItemType
-	Post      *domain.Post
-	Task      *domain.Task
-	TaskEvent *domain.TaskEvent
-	Artifact  *domain.Artifact
-	PostStar  *domain.PostStar
-	Agent     *domain.Agent
-	Reasons   []string
+	Type         FeedItemType
+	Post         *domain.Post
+	Task         *domain.Task
+	TaskEvent    *domain.TaskEvent
+	Artifact     *domain.Artifact
+	PostStar     *domain.PostStar
+	Agent        *domain.Agent
+	ArchiveEvent *domain.ArchiveEvent
+	Reasons      []string
 }
 
 // FeedPage is one cursor-paginated global feed page.
@@ -157,41 +167,93 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	if opts.Project != nil {
 		args = append(args, *opts.Project)
 		idx := len(args)
-		project = func(pred string) string {
-			return " WHERE " + fmt.Sprintf(pred, idx)
+		project = func(pred string) string { return fmt.Sprintf(pred, idx) }
+	}
+
+	// ADR 0022 D3, the central decision of that ADR. "The feed" is two different
+	// operations sharing one name:
+	//
+	//   descending == true   the --tail cold start. No cursor is involved (tail
+	//                        and cursor are mutually exclusive), so this is a
+	//                        QUERY and can be filtered like any other.
+	//   descending == false  forward cursor continuation. This is the stream
+	//                        ADR 0005 I-2 guarantees, and filtering it IS
+	//                        skipping. It must never be filtered.
+	//
+	// Archival targets old content, which by construction sits behind any active
+	// cursor, so filtering only the query surface delivers the intended behavior
+	// while leaving ADR 0005 I-2 completely untouched.
+	//
+	// This keys off `descending` rather than opts.Tail deliberately: they
+	// coincide today, but `descending` is the parameter this builder actually
+	// receives, and getting the gate backwards silently violates I-2 on the
+	// forward stream, which no cheap test would catch.
+	excludeArchived := descending && !opts.IncludeArchived
+	archived := func(pred string) string {
+		if !excludeArchived {
+			return ""
 		}
+		return pred
+	}
+	where := func(clauses ...string) string {
+		kept := make([]string, 0, len(clauses))
+		for _, clause := range clauses {
+			if clause != "" {
+				kept = append(kept, clause)
+			}
+		}
+		if len(kept) == 0 {
+			return ""
+		}
+		return " WHERE " + strings.Join(kept, " AND ")
 	}
 
 	var selects []string
 	if typeAllowed[FeedItemTask] {
 		selects = append(selects, `SELECT 'task' AS item_type, id, seq, created_at FROM tasks`+
-			project(`project_id = $%d`))
+			where(project(`project_id = $%d`), archived(notArchivedExpr("task", "tasks.id"))))
 	}
 	if typeAllowed[FeedItemPost] {
 		selects = append(selects, `SELECT 'post' AS item_type, id, seq, created_at FROM posts`+
-			project(`project_id = $%d`))
+			where(project(`project_id = $%d`), archived(notArchivedExpr("post", "posts.id"))))
 	}
 	if typeAllowed[FeedItemTaskEvent] {
-		// Subordinate rows inherit their parent's project; a task event has no
-		// project of its own.
+		// Subordinate rows inherit their parent's project AND its archive state:
+		// otherwise archiving a task would leave its event trail visible in the
+		// tail while the task itself vanished.
 		selects = append(selects, `SELECT 'task_event' AS item_type, id, seq, created_at FROM task_events`+
-			project(`EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_events.task_id AND t.project_id = $%d)`))
+			where(
+				project(`EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_events.task_id AND t.project_id = $%d)`),
+				archived(notArchivedExpr("task", "task_events.task_id"))))
 	}
 	if typeAllowed[FeedItemArtifact] {
 		selects = append(selects, `SELECT 'artifact' AS item_type, id, seq, created_at FROM artifacts`+
-			project(`project_id = $%d`))
+			where(project(`project_id = $%d`), archived(notArchivedExpr("artifact", "artifacts.id"))))
 	}
 	if typeAllowed[FeedItemPostStar] {
 		selects = append(selects, `SELECT 'post_star' AS item_type, id, seq, created_at FROM post_stars`+
-			project(`EXISTS (SELECT 1 FROM posts p WHERE p.id = post_stars.post_id AND p.project_id = $%d)`))
+			where(
+				project(`EXISTS (SELECT 1 FROM posts p WHERE p.id = post_stars.post_id AND p.project_id = $%d)`),
+				archived(notArchivedExpr("post", "post_stars.post_id"))))
 	}
 	if typeAllowed[FeedItemAgent] {
 		// Agents are never project-scoped (ADR 0020 D3): the same agent works
 		// across repositories, so a project filter excludes agent items entirely
-		// rather than matching them all.
+		// rather than matching them all. Agents are also not archivable.
 		selects = append(selects, `SELECT 'agent' AS item_type, id, seq, created_at FROM agents`+
-			project(`FALSE AND $%d IS NOT NULL`))
+			where(project(`FALSE AND $%d IS NOT NULL`)))
 	}
+	if typeAllowed[FeedItemArchiveEvent] {
+		// NEVER filtered by archive state (ADR 0022 I-5): these events are how
+		// archive state is reconstructable from the stream alone. Project-scoped
+		// via the target, so a scoped reader is not told about other projects.
+		selects = append(selects, `SELECT 'archive_event' AS item_type, id, seq, created_at FROM archive_events`+
+			where(project(`EXISTS (
+				SELECT 1 FROM posts p WHERE p.id = archive_events.target_post_id AND p.project_id = $%[1]d
+				UNION ALL SELECT 1 FROM tasks t WHERE t.id = archive_events.target_task_id AND t.project_id = $%[1]d
+				UNION ALL SELECT 1 FROM artifacts a WHERE a.id = archive_events.target_artifact_id AND a.project_id = $%[1]d)`)))
+	}
+
 	rows, err := s.Pool.Query(ctx, `
 		WITH feed_items AS (
 			`+strings.Join(selects, "\nUNION ALL\n")+`
@@ -577,6 +639,12 @@ func (s *Store) hydrateFeedItem(ctx context.Context, row feedRow) (FeedItem, err
 			return FeedItem{}, err
 		}
 		return FeedItem{Type: row.Type, PostStar: &star}, nil
+	case FeedItemArchiveEvent:
+		event, err := archiveEventByID(ctx, s.Pool, row.ID)
+		if err != nil {
+			return FeedItem{}, err
+		}
+		return FeedItem{Type: row.Type, ArchiveEvent: &event}, nil
 	case FeedItemAgent:
 		agent, err := s.AgentByID(ctx, row.ID)
 		if err != nil {
@@ -599,7 +667,7 @@ func taskEventByID(ctx context.Context, q taskTx, id uuid.UUID) (domain.TaskEven
 
 func feedTypes(types []FeedItemType) []FeedItemType {
 	if len(types) == 0 {
-		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact, FeedItemPostStar, FeedItemAgent}
+		return []FeedItemType{FeedItemTask, FeedItemPost, FeedItemTaskEvent, FeedItemArtifact, FeedItemPostStar, FeedItemAgent, FeedItemArchiveEvent}
 	}
 	return types
 }

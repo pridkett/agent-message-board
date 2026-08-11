@@ -46,6 +46,8 @@ func cleanupDatabase(t *testing.T, s *store.Store) {
 	_, err := s.Pool.Exec(ctx, `
 		TRUNCATE
 			idempotency_keys,
+			curation_grants,
+			archive_events,
 			watches,
 			artifacts,
 			post_quotes,
