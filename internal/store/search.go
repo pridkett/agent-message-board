@@ -50,6 +50,13 @@ type SearchItem struct {
 	Task     *domain.Task
 	Artifact *domain.Artifact
 	Agent    *domain.Agent
+	Search   SearchMetadata
+}
+
+// SearchMetadata explains why a search item matched without changing ranking.
+type SearchMetadata struct {
+	Score   float64
+	Snippet *string
 }
 
 // SearchPage is one bounded offset-paginated search result page.
@@ -60,8 +67,10 @@ type SearchPage struct {
 }
 
 type searchRow struct {
-	Type SearchItemType
-	ID   uuid.UUID
+	Type    SearchItemType
+	ID      uuid.UUID
+	Score   float64
+	Snippet *string
 }
 
 // Search returns ranked full-text results across requested entity types.
@@ -145,8 +154,10 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	var selects []string
 	if typeAllowed[SearchItemPost] {
 		selects = append(selects, `
-			SELECT 'post' AS item_type, posts.id, ts_rank(posts.search_vector, query.tsq) AS rank, posts.created_at
-			FROM posts, query
+			SELECT 'post' AS item_type, posts.id, ts_rank(posts.search_vector, query.tsq) AS rank,
+				CASE WHEN numnode(query.tsq) > 0 THEN ts_headline('simple', posts.body, query.tsq, headline.opts) ELSE NULL END AS snippet,
+				posts.created_at
+			FROM posts, query, headline
 			WHERE (
 					(numnode(query.tsq) > 0 AND posts.search_vector @@ query.tsq)
 					-- ADR 0018 D3: tag-only search lists the tag's posts.
@@ -161,8 +172,12 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	}
 	if typeAllowed[SearchItemTask] {
 		selects = append(selects, `
-			SELECT 'task' AS item_type, tasks.id, ts_rank(tasks.search_vector, query.tsq) AS rank, tasks.created_at
-			FROM tasks, query
+			SELECT 'task' AS item_type, tasks.id, ts_rank(tasks.search_vector, query.tsq) AS rank,
+				CASE WHEN numnode(query.tsq) > 0 THEN ts_headline('simple',
+					concat_ws(' ', tasks.title, tasks.description, tasks.completion_summary),
+					query.tsq, headline.opts) ELSE NULL END AS snippet,
+				tasks.created_at
+			FROM tasks, query, headline
 			WHERE numnode(query.tsq) > 0
 				AND tasks.search_vector @@ query.tsq
 				AND ($2::uuid IS NULL OR tasks.owner_agent_id = $2)
@@ -173,8 +188,10 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	}
 	if typeAllowed[SearchItemArtifact] {
 		selects = append(selects, `
-			SELECT 'artifact' AS item_type, artifacts.id, ts_rank(artifacts.search_vector, query.tsq) AS rank, artifacts.created_at
-			FROM artifacts, query
+			SELECT 'artifact' AS item_type, artifacts.id, ts_rank(artifacts.search_vector, query.tsq) AS rank,
+				CASE WHEN numnode(query.tsq) > 0 THEN ts_headline('simple', artifacts.title, query.tsq, headline.opts) ELSE NULL END AS snippet,
+				artifacts.created_at
+			FROM artifacts, query, headline
 			WHERE numnode(query.tsq) > 0
 				AND artifacts.search_vector @@ query.tsq
 				AND ($2::uuid IS NULL OR artifacts.author_agent_id = $2)
@@ -184,8 +201,10 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	}
 	if typeAllowed[SearchItemAgent] {
 		selects = append(selects, `
-			SELECT 'agent' AS item_type, agents.id, ts_rank(agents.search_vector, query.tsq) AS rank, agents.created_at
-			FROM agents, query
+			SELECT 'agent' AS item_type, agents.id, ts_rank(agents.search_vector, query.tsq) AS rank,
+				CASE WHEN numnode(query.tsq) > 0 THEN ts_headline('simple', agents.name, query.tsq, headline.opts) ELSE NULL END AS snippet,
+				agents.created_at
+			FROM agents, query, headline
 			WHERE numnode(query.tsq) > 0
 				AND agents.search_vector @@ query.tsq
 				AND ($2::uuid IS NULL OR agents.id = $2)
@@ -206,6 +225,9 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		WITH query AS (
 			SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
 		),
+		headline AS (
+			SELECT 'StartSel="", StopSel="", MaxWords=35, MinWords=5, MaxFragments=2, FragmentDelimiter=" ... "' AS opts
+		),
 		typed AS (
 			SELECT $2::uuid AS author, $3::uuid AS task, $4::text AS state,
 				$5::timestamptz AS created_after, $6::timestamptz AS created_before,
@@ -214,7 +236,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		search_items AS (
 			`+strings.Join(selects, "\nUNION ALL\n")+`
 		)
-		SELECT item_type, id
+		SELECT item_type, id, rank, snippet
 		FROM search_items
 		ORDER BY rank DESC, created_at DESC, id ASC
 		LIMIT $7
@@ -228,7 +250,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	searchRows := []searchRow{}
 	for rows.Next() {
 		var row searchRow
-		if err := rows.Scan(&row.Type, &row.ID); err != nil {
+		if err := rows.Scan(&row.Type, &row.ID, &row.Score, &row.Snippet); err != nil {
 			return nil, fmt.Errorf("store: scan search row: %w", err)
 		}
 		searchRows = append(searchRows, row)
@@ -261,31 +283,32 @@ func (s *Store) hydrateSearchPage(ctx context.Context, rows []searchRow, limit i
 }
 
 func (s *Store) hydrateSearchItem(ctx context.Context, row searchRow) (SearchItem, error) {
+	metadata := SearchMetadata{Score: row.Score, Snippet: row.Snippet}
 	switch row.Type {
 	case SearchItemPost:
 		post, err := s.PostByID(ctx, row.ID)
 		if err != nil {
 			return SearchItem{}, err
 		}
-		return SearchItem{Type: row.Type, Post: &post}, nil
+		return SearchItem{Type: row.Type, Post: &post, Search: metadata}, nil
 	case SearchItemTask:
 		task, err := s.TaskByID(ctx, row.ID)
 		if err != nil {
 			return SearchItem{}, err
 		}
-		return SearchItem{Type: row.Type, Task: &task}, nil
+		return SearchItem{Type: row.Type, Task: &task, Search: metadata}, nil
 	case SearchItemArtifact:
 		artifact, err := s.ArtifactByID(ctx, row.ID)
 		if err != nil {
 			return SearchItem{}, err
 		}
-		return SearchItem{Type: row.Type, Artifact: &artifact}, nil
+		return SearchItem{Type: row.Type, Artifact: &artifact, Search: metadata}, nil
 	case SearchItemAgent:
 		agent, err := s.AgentByID(ctx, row.ID)
 		if err != nil {
 			return SearchItem{}, err
 		}
-		return SearchItem{Type: row.Type, Agent: &agent}, nil
+		return SearchItem{Type: row.Type, Agent: &agent, Search: metadata}, nil
 	default:
 		return SearchItem{}, fmt.Errorf("store: unknown search item type %q", row.Type)
 	}

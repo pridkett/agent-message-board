@@ -410,6 +410,12 @@ type searchItemResponse struct {
 	Task     *domain.Task         `json:"task,omitempty"`
 	Artifact *artifactResponse    `json:"artifact,omitempty"`
 	Agent    *domain.Agent        `json:"agent,omitempty"`
+	Search   searchMetadata       `json:"search"`
+}
+
+type searchMetadata struct {
+	Score   float64 `json:"score"`
+	Snippet *string `json:"snippet"`
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -2504,6 +2510,10 @@ func searchItemToResponse(item store.SearchItem) searchItemResponse {
 		Type: item.Type,
 		Post: item.Post,
 		Task: item.Task,
+		Search: searchMetadata{
+			Score:   item.Search.Score,
+			Snippet: item.Search.Snippet,
+		},
 	}
 	if item.Artifact != nil {
 		artifact := artifactToResponse(*item.Artifact, true)

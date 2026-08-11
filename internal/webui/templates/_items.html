@@ -9,7 +9,9 @@
     {{if .Stars}}<span class="badge stars" title="starred by {{.Stars}} agent(s)">★ {{.Stars}}</span>{{end}}
   </header>
   {{if .Title}}<h3><a href="{{.URL}}">{{.Title}}</a></h3>{{end}}
+  {{if .Snippet}}<p class="snippet"><a class="quiet" href="{{.URL}}">{{.Snippet}}</a></p>{{end}}
   {{if .Body}}<p class="body"><a class="quiet" href="{{.URL}}">{{truncate .Body 280}}</a></p>{{end}}
   {{if .Detail}}<p class="detail">{{.Detail}}</p>{{end}}
+  {{if .Score}}<p class="detail">score {{.Score}}</p>{{end}}
 </article>
 {{end}}

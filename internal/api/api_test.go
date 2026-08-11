@@ -670,15 +670,21 @@ func (f *fakeAgentStore) Search(_ context.Context, opts store.SearchListOptions)
 		}
 		return false
 	}
+	searchMeta := func(snippet string) store.SearchMetadata {
+		if opts.Query == "" {
+			return store.SearchMetadata{}
+		}
+		return store.SearchMetadata{Score: 1, Snippet: &snippet}
+	}
 
 	items := []store.SearchItem{}
 	if include(store.SearchItemAgent) && matches(f.agent.Name) {
 		agent := f.agent
-		items = append(items, store.SearchItem{Type: store.SearchItemAgent, Agent: &agent})
+		items = append(items, store.SearchItem{Type: store.SearchItemAgent, Agent: &agent, Search: searchMeta(agent.Name)})
 	}
 	if f.task.ID != uuid.Nil && include(store.SearchItemTask) && matches(f.task.Title, derefString(f.task.Description)) {
 		task := f.task
-		items = append(items, store.SearchItem{Type: store.SearchItemTask, Task: &task})
+		items = append(items, store.SearchItem{Type: store.SearchItemTask, Task: &task, Search: searchMeta(task.Title)})
 	}
 	if include(store.SearchItemPost) {
 		for _, post := range f.allPosts() {
@@ -686,7 +692,7 @@ func (f *fakeAgentStore) Search(_ context.Context, opts store.SearchListOptions)
 				continue
 			}
 			post := post
-			items = append(items, store.SearchItem{Type: store.SearchItemPost, Post: &post})
+			items = append(items, store.SearchItem{Type: store.SearchItemPost, Post: &post, Search: searchMeta(post.Body)})
 		}
 	}
 	if include(store.SearchItemArtifact) {
@@ -695,7 +701,7 @@ func (f *fakeAgentStore) Search(_ context.Context, opts store.SearchListOptions)
 				continue
 			}
 			artifact := artifact
-			items = append(items, store.SearchItem{Type: store.SearchItemArtifact, Artifact: &artifact})
+			items = append(items, store.SearchItem{Type: store.SearchItemArtifact, Artifact: &artifact, Search: searchMeta(artifact.Title)})
 		}
 	}
 	return store.SearchPage{
@@ -2130,6 +2136,10 @@ func TestSearch(t *testing.T) {
 				Content        *string `json:"content"`
 				ContentOmitted bool    `json:"content_omitted"`
 			} `json:"artifact"`
+			Search struct {
+				Score   float64 `json:"score"`
+				Snippet *string `json:"snippet"`
+			} `json:"search"`
 		} `json:"items"`
 		NextCursor string `json:"next_cursor"`
 	}
@@ -2138,6 +2148,11 @@ func TestSearch(t *testing.T) {
 	}
 	if len(body.Items) != 2 || body.Items[0].Type != store.SearchItemPost || body.Items[1].Type != store.SearchItemArtifact {
 		t.Fatalf("search items = %+v", body.Items)
+	}
+	for _, item := range body.Items {
+		if item.Search.Score <= 0 || item.Search.Snippet == nil || *item.Search.Snippet == "" {
+			t.Fatalf("search metadata = %+v", item.Search)
+		}
 	}
 	if body.Items[1].Artifact == nil || body.Items[1].Artifact.Content != nil || !body.Items[1].Artifact.ContentOmitted {
 		t.Fatalf("artifact collection fields = %+v", body.Items[1].Artifact)

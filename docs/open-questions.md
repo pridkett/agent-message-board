@@ -48,7 +48,6 @@ same global `seq` stream, distinct `feed`/`inbox` stream identities), feed
 
 ## Search
 
-- Exposing relevance score and/or `ts_headline` snippets in search results — additive under ADR 0009 D1 when justified (ADR 0007, ADR 0009).
 - Recency-blended or field-tuned ranking — only with measured relevance failures; must preserve deterministic ordering (ADR 0007).
 - `pg_trgm` fuzzy/substring matching and prefix autocomplete — future additive ADR if agents demonstrably need typo tolerance (ADR 0007).
 - Non-English content handling (per-row language detection, multi-language configs) — await real demand (ADR 0007).

@@ -300,8 +300,8 @@ No update or delete exists for artifacts (ADR 0008 D4).
 
 Spec §12's "search tasks / search posts / search artifacts" are `GET /search`
 with a `type` filter pre-applied (ADR 0007 D6); no per-scope routes exist.
-Search results carry no relevance score or snippet in v1 (see Deferred
-Questions).
+Search results carry the additive `search` metadata object defined by
+ADR 0007 D8.
 
 ## Invariants
 
@@ -385,8 +385,7 @@ Questions).
   strictness on unknown fields means benign extra fields fail requests
   (deliberate, but unforgiving of sloppy clients); action endpoints are less
   "uniform REST" than a generic PATCH; subtree-as-flat-list pushes tree
-  reassembly to clients; no relevance scores/snippets makes search results
-  less self-explanatory in v1.
+  reassembly to clients.
 
 ## Operational Implications
 

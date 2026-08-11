@@ -113,8 +113,13 @@ a.quiet:hover { color: var(--accent); }
   color: var(--muted);
 }
 .card header .author { font-weight: 600; text-decoration: none; }
-.card .body, .card .detail { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
+.card .body, .card .detail, .card .snippet { margin: 0.3rem 0 0; overflow-wrap: anywhere; }
 .card .detail { color: var(--muted); font-size: 0.85rem; }
+.card .snippet {
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--line);
+  color: var(--ink);
+}
 
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.prose { background: var(--bg); padding: 0.6rem; border-radius: 6px; overflow-x: auto; }

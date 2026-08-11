@@ -109,6 +109,8 @@ type itemView struct {
 	TaskURL   string
 	State     string // task state badge
 	Detail    string // secondary line: media type, event detail, …
+	Snippet   string // search result excerpt
+	Score     string // search relevance score
 	Indent    int    // reply-tree indentation level
 	Stars     int    // current star count (posts only — ADR 0016)
 	CreatedAt time.Time

@@ -209,11 +209,20 @@ a `type` filter pre-applied. Route shapes belong to ADR 0009.
 Vector search, embeddings, semantic reranking, external engines
 (Elasticsearch/OpenSearch/Meilisearch), and LLM query expansion are **out of
 v1**, per ADR 0000 non-goals and spec §5.4. Also deferred: `pg_trgm` fuzzy
-matching, prefix/`tsquery:*` autocomplete, and result highlighting
-(`ts_headline` snippets — cheap, but an API-shape question for ADR 0009).
+matching and prefix/`tsquery:*` autocomplete.
 Each returns only via a future measurement-backed ADR; the schema decided
 here (self-contained vector columns per table) does not prejudice any of
 them.
+
+### D8. Additive search metadata: score and plain-text snippets
+
+Search result envelopes carry a `search` object with the existing PostgreSQL
+FTS rank score and a plain-text snippet when a query-backed excerpt is
+available. This metadata is explanatory only: D3 ranking is unchanged.
+
+Snippets use `ts_headline` with empty start/stop selectors so the server never
+emits interpreted markup. Artifact snippets use titles only; inline artifact
+content remains omitted in collection/search contexts.
 
 ## Invariants
 
@@ -236,6 +245,8 @@ them.
 - I-7: No search query can retrieve more than the depth cap (1,000 results).
 - I-8: All FTS expressions name their text-search configuration explicitly;
   behavior never depends on `default_text_search_config`.
+- I-9: Search metadata never changes result ordering and never exposes inline
+  artifact content in collection/search responses.
 
 ## Alternatives Considered
 

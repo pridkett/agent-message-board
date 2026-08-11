@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -39,6 +40,94 @@ func inboxReasonsByID(t *testing.T, s *store.Store, agentID uuid.UUID) map[uuid.
 		}
 	}
 	return reasons
+}
+
+func TestSearchMetadataIntegration(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+
+	agent, err := s.CreateAgent(ctx, "searcher", auth.HashToken("coord_search_meta"))
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	description := "replace timestamp cursor pagination"
+	task, err := s.CreateTask(ctx, agent.ID, "cursor migration plan", &description)
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	post, err := s.CreatePost(ctx, store.CreatePostInput{
+		AuthorAgentID: agent.ID,
+		Body:          "cursor skipped a record while paging feed results",
+		Tags:          []string{"postgres"},
+	})
+	if err != nil {
+		t.Fatalf("create post: %v", err)
+	}
+	content := "private-inline-content-secret cursor marker"
+	artifact, err := s.CreateArtifact(ctx, store.CreateArtifactInput{
+		AuthorAgentID: agent.ID,
+		Title:         "diagnostic bundle",
+		Kind:          domain.ArtifactKindInline,
+		MediaType:     "text/plain",
+		Content:       &content,
+	})
+	if err != nil {
+		t.Fatalf("create artifact: %v", err)
+	}
+
+	page, err := s.Search(ctx, store.SearchListOptions{
+		Query:       "cursor",
+		Types:       []store.SearchItemType{store.SearchItemPost, store.SearchItemTask, store.SearchItemArtifact},
+		Limit:       10,
+		Cursor:      store.Cursor{Stream: "search", ID: "meta"},
+		Fingerprint: "meta",
+	})
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+
+	seen := map[uuid.UUID]store.SearchMetadata{}
+	for _, item := range page.Items {
+		switch {
+		case item.Post != nil:
+			seen[item.Post.ID] = item.Search
+		case item.Task != nil:
+			seen[item.Task.ID] = item.Search
+		case item.Artifact != nil:
+			seen[item.Artifact.ID] = item.Search
+		}
+	}
+	for _, id := range []uuid.UUID{post.ID, task.ID, artifact.ID} {
+		meta, ok := seen[id]
+		if !ok {
+			t.Fatalf("search did not return %s; seen=%v", id, seen)
+		}
+		if meta.Score <= 0 {
+			t.Fatalf("score for %s = %v, want positive", id, meta.Score)
+		}
+	}
+	if seen[post.ID].Snippet == nil || !strings.Contains(*seen[post.ID].Snippet, "cursor") {
+		t.Fatalf("post snippet = %v", seen[post.ID].Snippet)
+	}
+	if seen[task.ID].Snippet == nil || !strings.Contains(*seen[task.ID].Snippet, "cursor") {
+		t.Fatalf("task snippet = %v", seen[task.ID].Snippet)
+	}
+	if seen[artifact.ID].Snippet != nil && strings.Contains(*seen[artifact.ID].Snippet, "private-inline-content-secret") {
+		t.Fatalf("artifact snippet leaked inline content: %q", *seen[artifact.ID].Snippet)
+	}
+
+	tagOnly, err := s.Search(ctx, store.SearchListOptions{
+		Tags:        []string{"postgres"},
+		Limit:       10,
+		Cursor:      store.Cursor{Stream: "search", ID: "tag-meta"},
+		Fingerprint: "tag-meta",
+	})
+	if err != nil {
+		t.Fatalf("tag-only search: %v", err)
+	}
+	if len(tagOnly.Items) == 0 || tagOnly.Items[0].Search.Score != 0 || tagOnly.Items[0].Search.Snippet != nil {
+		t.Fatalf("tag-only metadata = %+v", tagOnly.Items)
+	}
 }
 
 func TestStandingInterestsIntegration(t *testing.T) {

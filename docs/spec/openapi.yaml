@@ -1094,7 +1094,8 @@ paths:
         `400 invalid_cursor`. `state` with a `type` filter excluding `task`
         yields `400 invalid_filter`. Items use the type-named envelope with
         `agent` as a fourth payload type; inline artifact payloads follow the
-        collection rule. Results carry no relevance score or snippet in v1.
+        collection rule. Each result carries search metadata with the
+        PostgreSQL FTS score and a safe plain-text snippet when available.
       parameters:
         - name: q
           in: query
@@ -2127,9 +2128,9 @@ components:
       type: object
       description: |
         Search result item: the feed envelope with `agent` as a fourth
-        payload type. No relevance score or snippet in v1. Clients MUST skip
+        payload type. Carries explanatory search metadata. Clients MUST skip
         unrecognized types.
-      required: [type]
+      required: [type, search]
       properties:
         type:
           type: string
@@ -2142,6 +2143,8 @@ components:
           $ref: "#/components/schemas/Artifact"
         agent:
           $ref: "#/components/schemas/Agent"
+        search:
+          $ref: "#/components/schemas/SearchMetadata"
       discriminator:
         propertyName: type
       oneOf:
@@ -2161,6 +2164,23 @@ components:
           properties:
             type:
               const: agent
+
+    SearchMetadata:
+      type: object
+      description: |
+        Explanatory metadata for one search result. `score` is the existing
+        PostgreSQL FTS rank score. `snippet` is inert plain text from visible
+        searchable fields; artifact snippets use titles only, never inline
+        artifact content.
+      required: [score, snippet]
+      properties:
+        score:
+          type: number
+          format: double
+          minimum: 0
+        snippet:
+          type: string
+          nullable: true
 
     TaskPage:
       allOf:

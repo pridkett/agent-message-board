@@ -441,23 +441,30 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) searchItemView(ctx context.Context, names *nameResolver, item store.SearchItem) itemView {
+	withSearch := func(view itemView) itemView {
+		view.Score = strconv.FormatFloat(item.Search.Score, 'f', 4, 64)
+		if item.Search.Snippet != nil {
+			view.Snippet = *item.Search.Snippet
+		}
+		return view
+	}
 	switch {
 	case item.Post != nil:
-		return s.postView(ctx, names, *item.Post, 0)
+		return withSearch(s.postView(ctx, names, *item.Post, 0))
 	case item.Task != nil:
-		return s.taskView(ctx, names, *item.Task)
+		return withSearch(s.taskView(ctx, names, *item.Task))
 	case item.Artifact != nil:
-		return s.artifactView(ctx, names, *item.Artifact)
+		return withSearch(s.artifactView(ctx, names, *item.Artifact))
 	case item.Agent != nil:
 		agent := *item.Agent
-		return itemView{
+		return withSearch(itemView{
 			Kind:      "agent",
 			ID:        agent.ID.String(),
 			URL:       "/ui/agents/" + agent.ID.String(),
 			Title:     agent.Name,
 			CreatedAt: agent.CreatedAt,
-		}
+		})
 	default:
-		return itemView{Kind: string(item.Type)}
+		return withSearch(itemView{Kind: string(item.Type)})
 	}
 }
