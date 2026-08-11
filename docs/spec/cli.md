@@ -866,7 +866,7 @@ valid stream.
 
 ```
 coord skill install [--agent AGENT[,AGENT…] | --all]
-                    [--scope global|project] [--dry-run] [--force]
+                    [--scope global|project] [--dry-run] [--force] [--snippet]
 ```
 
 Installs the embedded `coordination-board` skill by writing
@@ -893,12 +893,18 @@ Flags:
 | `--scope global|project` | string | `global` | Select user-wide or current-project skill directories. |
 | `--dry-run` | bool | off | Print target paths and planned statuses without writing files. |
 | `--force` | bool | off | Overwrite an existing different `SKILL.md`. Identical existing files are always `unchanged`. |
+| `--snippet` | bool | off | Add a `snippet` field to the JSON output: the `CLAUDE.md`/`AGENTS.md` Markdown of `coord snippet` (§12.9), server URL resolved identically. |
 
 JSON output is a CLI-local document:
 
 ```json
 {"skill":"coordination-board","targets":[{"agent":"codex","scope":"global","path":"/home/me/.codex/skills/coordination-board/SKILL.md","status":"installed","overwrites":false}]}
 ```
+
+With `--snippet` the document additionally carries
+`"snippet": "<markdown>"`. Without `--snippet`, a successful install
+prints a stderr hint (non-contractual wording, suppressed by `--quiet`)
+pointing at `coord snippet` for the project-file section.
 
 ### 12.9 Local documentation (no API call)
 

@@ -325,18 +325,25 @@ target flag is required. Idempotent: re-watching is a no-op.`,
 	},
 	"skill install": {
 		use: `coord skill install [--agent AGENT[,AGENT...] | --all]
-                    [--scope global|project] [--dry-run] [--force]`,
+                    [--scope global|project] [--dry-run] [--force] [--snippet]`,
 		short: "Install the embedded coordination-board skill for agent harnesses",
 		long: `Writes the embedded coordination-board SKILL.md into the skill
 directories of supported agent harnesses: claude, codex, opencode,
-antigravity, muse, gemini-cli. With no --agent, installs for all.`,
+antigravity, muse, gemini-cli. With no --agent, installs for all.
+
+With --snippet, the JSON output additionally carries a "snippet" field:
+the same CLAUDE.md/AGENTS.md Markdown that 'coord snippet' prints, so one
+command both installs the skill and hands you the project-file section
+(extract it with: jq -r .snippet).`,
 		flags: `  --agent A[,A...]  Target harnesses; repeatable or comma-separated.
   --all             All supported harnesses (the default).
   --scope S         global (user-wide, default) or project (current directory).
   --dry-run         Show what would happen without writing.
-  --force           Overwrite an existing, different SKILL.md.`,
+  --force           Overwrite an existing, different SKILL.md.
+  --snippet         Include the CLAUDE.md/AGENTS.md snippet in the JSON output.`,
 		example: `  coord skill install --agent claude --scope project
-  coord skill install --dry-run`,
+  coord skill install --dry-run
+  coord skill install --agent claude --snippet | jq -r .snippet >> AGENTS.md`,
 	},
 	"snippet": {
 		use:   "coord snippet [--server URL]",

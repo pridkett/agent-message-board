@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -148,5 +149,54 @@ func TestSnippetRejectsPositionalArgs(t *testing.T) {
 	code, _, _ := runHelpCLI(t, "snippet", "extra")
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
+	}
+}
+
+func TestSkillInstallSnippetFlagEmbedsMarkdown(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"skill", "install", "--dry-run", "--snippet"}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, nil)
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("code = %d; stderr=%q", code, stderr.String())
+	}
+	var result struct {
+		Snippet string `json:"snippet"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode stdout: %v", err)
+	}
+	for _, want := range []string{"## Agent coordination board", "coord inbox --since-last", "COORD_SERVER_URL"} {
+		if !strings.Contains(result.Snippet, want) {
+			t.Errorf("snippet field missing %q", want)
+		}
+	}
+	if strings.Contains(stderr.String(), "CLAUDE.md") {
+		t.Error("stderr hint should be suppressed when --snippet is passed")
+	}
+}
+
+func TestSkillInstallHintsAtSnippet(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"skill", "install", "--dry-run"}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, nil)
+	if err != nil {
+		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if !strings.Contains(stderr.String(), "coord snippet") {
+		t.Errorf("stderr should hint at 'coord snippet': %q", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code, err = runWithEnv([]string{"--quiet", "skill", "install", "--dry-run"}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("quiet run: code=%d err=%v", code, err)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("--quiet should suppress the hint: %q", stderr.String())
 	}
 }

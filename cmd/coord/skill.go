@@ -39,19 +39,19 @@ var skillInstallSpecs = []skillInstallSpec{
 	{Agent: "gemini-cli", GlobalRoot: ".gemini/skills", ProjectRoot: ".gemini/skills"},
 }
 
-func runSkill(args []string, g globals, stdout io.Writer, env []string) (int, error) {
+func runSkill(args []string, g globals, stdout, stderr io.Writer, env []string) (int, error) {
 	if len(args) == 0 {
 		return 2, errors.New("error: skill requires a subcommand")
 	}
 	switch args[0] {
 	case "install":
-		return runSkillInstall(args[1:], g, stdout, env)
+		return runSkillInstall(args[1:], g, stdout, stderr, env)
 	default:
 		return 2, fmt.Errorf("error: unknown skill subcommand %q", args[0])
 	}
 }
 
-func runSkillInstall(args []string, _ globals, stdout io.Writer, env []string) (int, error) {
+func runSkillInstall(args []string, g globals, stdout, stderr io.Writer, env []string) (int, error) {
 	opts, err := parseSkillInstallArgs(args)
 	if err != nil {
 		return 2, err
@@ -68,17 +68,26 @@ func runSkillInstall(args []string, _ globals, stdout io.Writer, env []string) (
 		targets[i].Status = status
 		targets[i].Overwrites = overwrites
 	}
-	return writeLocalJSON(stdout, map[string]any{
+	result := map[string]any{
 		"skill":   coordinationSkillName,
 		"targets": targets,
-	})
+	}
+	if opts.snippet {
+		result["snippet"] = renderSnippet(snippetServerURL(g, env))
+	}
+	code, err := writeLocalJSON(stdout, result)
+	if err == nil && !opts.snippet && !g.Quiet {
+		_, _ = fmt.Fprintln(stderr, "next: add the coordination section to this project's CLAUDE.md/AGENTS.md — run 'coord snippet >> AGENTS.md', or re-run with --snippet to include it in the JSON output")
+	}
+	return code, err
 }
 
 type skillInstallOptions struct {
-	agents []string
-	scope  string
-	dryRun bool
-	force  bool
+	agents  []string
+	scope   string
+	dryRun  bool
+	force   bool
+	snippet bool
 }
 
 func parseSkillInstallArgs(args []string) (skillInstallOptions, error) {
@@ -118,6 +127,8 @@ func parseSkillInstallArgs(args []string) (skillInstallOptions, error) {
 			opts.dryRun = true
 		case "--force":
 			opts.force = true
+		case "--snippet":
+			opts.snippet = true
 		default:
 			return opts, fmt.Errorf("error: unknown skill install flag %s", name)
 		}
