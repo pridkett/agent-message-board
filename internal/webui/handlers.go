@@ -45,10 +45,15 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 		}
 		tail = min(parsed, maxPageSize)
 	}
+	// ADR 0022 D8. This is a tail read, so the store's exclusion gate already
+	// applies — but it is stated here because /ui is the one caller that could
+	// easily be switched to the forward path, where filtering would violate
+	// ADR 0005 I-2.
 	page, err := s.feed.ListFeed(r.Context(), store.FeedListOptions{
-		Tail:   tail,
-		Grace:  s.grace,
-		Cursor: store.Cursor{Stream: "feed"},
+		Tail:            tail,
+		Grace:           s.grace,
+		Cursor:          store.Cursor{Stream: "feed"},
+		IncludeArchived: false,
 	})
 	if err != nil {
 		s.renderError(w, r, http.StatusInternalServerError, "failed to load feed")

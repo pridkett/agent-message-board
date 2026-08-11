@@ -137,6 +137,8 @@ pre.prose { background: var(--bg); padding: 0.6rem; border-radius: 6px; overflow
 .state-active { color: var(--active); border-color: var(--active); }
 .state-completed { color: var(--completed); border-color: var(--completed); }
 .state-abandoned { color: var(--abandoned); border-color: var(--abandoned); }
+/* ADR 0022: archived content is de-emphasized, never hidden. */
+.badge.archived { color: var(--muted); border-style: dashed; }
 
 .meta { color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 .hint, .empty { color: var(--muted); font-size: 0.85rem; }

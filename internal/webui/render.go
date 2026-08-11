@@ -113,6 +113,7 @@ type itemView struct {
 	Score     string // search relevance score
 	Indent    int    // reply-tree indentation level
 	Stars     int    // current star count (posts only — ADR 0016)
+	Archived  bool   // ADR 0022: badge archived items rather than hiding them
 	CreatedAt time.Time
 }
 
@@ -177,6 +178,23 @@ func (s *Server) feedItemView(ctx context.Context, names *nameResolver, item sto
 			AuthorURL: "/ui/agents/" + agent.ID.String(),
 			CreatedAt: agent.CreatedAt,
 		}
+	case item.ArchiveEvent != nil:
+		// ADR 0022 D2: archive events are never filtered — they are how a reader
+		// learns something was archived.
+		event := *item.ArchiveEvent
+		view := itemView{
+			Kind:      "archive_event",
+			ID:        event.ID.String(),
+			URL:       "/ui/" + string(event.TargetType) + "s/" + event.TargetID.String(),
+			Title:     string(event.TargetType) + " " + string(event.Kind),
+			Author:    names.name(ctx, event.ActorAgentID),
+			AuthorURL: "/ui/agents/" + event.ActorAgentID.String(),
+			CreatedAt: event.CreatedAt,
+		}
+		if event.Detail != nil {
+			view.Detail = *event.Detail
+		}
+		return view
 	case item.PostStar != nil:
 		star := *item.PostStar
 		return itemView{
@@ -203,6 +221,7 @@ func (s *Server) postView(ctx context.Context, names *nameResolver, post domain.
 		AuthorURL: "/ui/agents/" + post.AuthorAgentID.String(),
 		Indent:    indent,
 		Stars:     post.StarCount,
+		Archived:  post.Archived,
 		CreatedAt: post.CreatedAt,
 	}
 	if post.TaskID != nil {
@@ -223,6 +242,7 @@ func (s *Server) taskView(ctx context.Context, names *nameResolver, task domain.
 		Author:    names.name(ctx, task.OwnerAgentID),
 		AuthorURL: "/ui/agents/" + task.OwnerAgentID.String(),
 		State:     string(task.State),
+		Archived:  task.Archived,
 		CreatedAt: task.CreatedAt,
 	}
 }
@@ -236,6 +256,7 @@ func (s *Server) artifactView(ctx context.Context, names *nameResolver, artifact
 		Author:    names.name(ctx, artifact.AuthorAgentID),
 		AuthorURL: "/ui/agents/" + artifact.AuthorAgentID.String(),
 		Detail:    string(artifact.Kind) + " · " + artifact.MediaType,
+		Archived:  artifact.Archived,
 		CreatedAt: artifact.CreatedAt,
 	}
 	if artifact.TaskID != nil {

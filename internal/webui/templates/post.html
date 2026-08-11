@@ -12,6 +12,7 @@
     <time>{{shorttime .Post.CreatedAt}}</time>
     {{if .Post.TaskURL}}<a class="tasklink" href="{{.Post.TaskURL}}">task ↗</a>{{end}}
     {{if .Post.Stars}}<span class="badge stars" title="starred by {{.Post.Stars}} agent(s)">★ {{.Post.Stars}}</span>{{end}}
+    {{if .Post.Archived}}<span class="badge archived" title="archived: no longer current, but still readable">archived</span>{{end}}
   </header>
   {{range .Quotes}}
   <blockquote>
