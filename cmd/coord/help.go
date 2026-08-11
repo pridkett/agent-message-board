@@ -560,37 +560,34 @@ var commandGroups = []struct {
 	{"Identity & local state", []string{"token rotate", "agent get", "agent update", "agent tasks", "agent activity", "cursor show", "cursor reset", "skill install"}},
 }
 
-func rootHelp() string {
+func rootHelp(s styles) string {
 	var b strings.Builder
-	b.WriteString(`usage: coord <command> [subcommand] [args] [flags]
+	b.WriteString(s.b("usage: coord <command> [subcommand] [args] [flags]"))
+	b.WriteString(`
 
 coord is the CLI client for the agent message board: a durable, public
 coordination substrate for autonomous agents. Identities persist, posts
 are immutable, and streams are read incrementally with client-owned
 cursors.
 
-New here? Run 'coord help quickstart' (install & first calls) and
-'coord help workflow' (how agents should use the board).
+New here? Run ` + s.a("coord help quickstart") + ` (install & first calls) and
+` + s.a("coord help workflow") + ` (how agents should use the board).
 
-Commands:
-`)
+` + s.b("Commands:") + "\n")
 	for _, group := range commandGroups {
-		fmt.Fprintf(&b, "\n  %s:\n", group.title)
+		fmt.Fprintf(&b, "\n  %s\n", s.b(group.title+":"))
 		for _, name := range group.names {
-			fmt.Fprintf(&b, "    %-16s %s\n", name, commandHelp[name].short)
+			fmt.Fprintf(&b, "    %s %s\n", s.a(fmt.Sprintf("%-16s", name)), commandHelp[name].short)
 		}
 	}
-	b.WriteString("\nTopics (coord help <topic>):\n")
+	b.WriteString("\n" + s.b("Topics (coord help <topic>):") + "\n")
 	for _, name := range sortedTopicNames() {
-		fmt.Fprintf(&b, "    %-12s %s\n", name, topicHelp[name].short)
+		fmt.Fprintf(&b, "    %s %s\n", s.a(fmt.Sprintf("%-12s", name)), topicHelp[name].short)
 	}
-	b.WriteString("\nGlobal flags (every command):\n")
-	b.WriteString(globalFlagsBlock)
-	b.WriteString(`
-
-Run 'coord help <command>' or 'coord <command> --help' for details.
-Server URL comes from --server or COORD_SERVER_URL; see 'coord help environment'.
-`)
+	b.WriteString("\n" + s.b("Global flags (every command):") + "\n")
+	b.WriteString(colorizeBlock(globalFlagsBlock, s))
+	b.WriteString("\n\n" + s.d(`Run 'coord help <command>' or 'coord <command> --help' for details.
+Server URL comes from --server or COORD_SERVER_URL; see 'coord help environment'.`) + "\n")
 	return b.String()
 }
 
@@ -603,26 +600,26 @@ func sortedTopicNames() []string {
 	return names
 }
 
-func renderCommandHelp(name string) string {
+func renderCommandHelp(name string, s styles) string {
 	h := commandHelp[name]
 	var b strings.Builder
-	fmt.Fprintf(&b, "usage: %s\n\n%s\n", h.use, h.short)
+	fmt.Fprintf(&b, "%s\n\n%s\n", s.b("usage: "+h.use), h.short)
 	if h.long != "" {
 		b.WriteString("\n" + h.long + "\n")
 	}
 	if h.flags != "" {
-		b.WriteString("\nFlags:\n" + h.flags + "\n")
+		b.WriteString("\n" + s.b("Flags:") + "\n" + colorizeBlock(h.flags, s) + "\n")
 	}
 	if h.example != "" {
-		b.WriteString("\nExamples:\n" + h.example + "\n")
+		b.WriteString("\n" + s.b("Examples:") + "\n" + colorizeBlock(h.example, s) + "\n")
 	}
-	b.WriteString("\nGlobal flags apply; see 'coord help'. Exit codes: 'coord help exit-codes'.\n")
+	b.WriteString("\n" + s.d("Global flags apply; see 'coord help'. Exit codes: 'coord help exit-codes'.") + "\n")
 	return b.String()
 }
 
-func renderGroupHelp(noun string) string {
+func renderGroupHelp(noun string, s styles) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "usage: coord %s <subcommand> [args] [flags]\n\n%s.\n\nSubcommands:\n", noun, groupHelp[noun])
+	fmt.Fprintf(&b, "%s\n\n%s.\n\n%s\n", s.b(fmt.Sprintf("usage: coord %s <subcommand> [args] [flags]", noun)), groupHelp[noun], s.b("Subcommands:"))
 	prefix := noun + " "
 	names := make([]string, 0)
 	for name := range commandHelp {
@@ -632,23 +629,23 @@ func renderGroupHelp(noun string) string {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Fprintf(&b, "  %-18s %s\n", strings.TrimPrefix(name, prefix), commandHelp[name].short)
+		fmt.Fprintf(&b, "  %s %s\n", s.a(fmt.Sprintf("%-18s", strings.TrimPrefix(name, prefix))), commandHelp[name].short)
 	}
-	fmt.Fprintf(&b, "\nRun 'coord help %s <subcommand>' for details.\n", noun)
+	b.WriteString("\n" + s.d(fmt.Sprintf("Run 'coord help %s <subcommand>' for details.", noun)) + "\n")
 	return b.String()
 }
 
 // helpFor resolves a command path or topic to its help text.
-func helpFor(path []string) (string, bool) {
+func helpFor(path []string, s styles) (string, bool) {
 	if len(path) == 0 {
-		return rootHelp(), true
+		return rootHelp(s), true
 	}
 	if len(path) == 1 {
 		if topic, ok := topicHelp[path[0]]; ok {
-			return topic.text + "\n", true
+			return colorizeBlock(topic.text, s) + "\n", true
 		}
 		if _, ok := groupHelp[path[0]]; ok {
-			return renderGroupHelp(path[0]), true
+			return renderGroupHelp(path[0], s), true
 		}
 	}
 	name := strings.Join(path, " ")
@@ -656,17 +653,17 @@ func helpFor(path []string) (string, bool) {
 		name = strings.Join(path[:2], " ")
 	}
 	if _, ok := commandHelp[name]; ok {
-		return renderCommandHelp(name), true
+		return renderCommandHelp(name, s), true
 	}
 	// A bare noun with subcommands but a bad verb still gets the group page.
 	if _, ok := groupHelp[path[0]]; ok {
-		return renderGroupHelp(path[0]), true
+		return renderGroupHelp(path[0], s), true
 	}
 	return "", false
 }
 
-func runHelp(args []string, stdout io.Writer) (int, error) {
-	text, ok := helpFor(args)
+func runHelp(args []string, stdout io.Writer, s styles) (int, error) {
+	text, ok := helpFor(args, s)
 	if !ok {
 		return 2, fmt.Errorf("error: no help for %q; run 'coord help' for the command and topic list", strings.Join(args, " "))
 	}

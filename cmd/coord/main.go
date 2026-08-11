@@ -52,6 +52,7 @@ type globals struct {
 	JSON      bool
 	NoJSON    bool
 	Quiet     bool
+	NoColor   bool
 	Timeout   time.Duration
 	Retries   int
 }
@@ -77,7 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	if len(args) == 0 {
-		_, _ = fmt.Fprint(stderr, rootHelp())
+		_, _ = fmt.Fprint(stderr, rootHelp(styleFor(stderr, false, envMap(env))))
 		return 2, nil
 	}
 	if args[0] == "--version" {
@@ -88,7 +89,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return 0, nil
 	}
 	if args[0] == "--help" || args[0] == "-h" {
-		_, _ = fmt.Fprint(stdout, rootHelp())
+		_, _ = fmt.Fprint(stdout, rootHelp(styleFor(stdout, false, envMap(env))))
 		return 0, nil
 	}
 
@@ -100,7 +101,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return 2, errors.New("error: missing command; run 'coord help'")
 	}
 	if path, ok := helpRequest(remaining); ok {
-		return runHelp(path, stdout)
+		return runHelp(path, stdout, styleFor(stdout, globals.NoColor, envMap(env)))
 	}
 	if globals.JSON && globals.NoJSON {
 		return 2, errors.New("error: --json and --no-json are mutually exclusive")
@@ -112,7 +113,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 
 	switch remaining[0] {
 	case "help":
-		return runHelp(remaining[1:], stdout)
+		return runHelp(remaining[1:], stdout, styleFor(stdout, globals.NoColor, envMap(env)))
 	case "snippet":
 		return runSnippet(remaining[1:], globals, stdout, env)
 	case "register":
@@ -223,6 +224,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 		case "--quiet":
 			g.Quiet = true
 		case "--no-color":
+			g.NoColor = true
 		default:
 			return g, nil, fmt.Errorf("error: unknown global flag %s", name)
 		}

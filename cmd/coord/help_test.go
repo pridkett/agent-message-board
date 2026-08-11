@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+var ansiEscapes = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // runHelpCLI runs the CLI with no server and returns (code, stdout, stderr).
 func runHelpCLI(t *testing.T, args ...string) (int, string, string) {
@@ -149,6 +154,88 @@ func TestSnippetRejectsPositionalArgs(t *testing.T) {
 	code, _, _ := runHelpCLI(t, "snippet", "extra")
 	if code != 2 {
 		t.Fatalf("code = %d, want 2", code)
+	}
+}
+
+func TestHelpHasNoANSIWhenNotATTY(t *testing.T) {
+	for _, args := range [][]string{
+		{"help"},
+		{"help", "workflow"},
+		{"help", "task", "complete"},
+		{"task", "--help"},
+	} {
+		code, out, _ := runHelpCLI(t, args...)
+		if code != 0 {
+			t.Fatalf("%v: code = %d", args, code)
+		}
+		if strings.Contains(out, "\x1b[") {
+			t.Errorf("%v: output contains ANSI escapes despite non-TTY stdout", args)
+		}
+	}
+}
+
+func TestShouldColor(t *testing.T) {
+	cases := []struct {
+		name    string
+		isTTY   bool
+		noColor bool
+		env     map[string]string
+		want    bool
+	}{
+		{"tty-plain-env", true, false, map[string]string{}, true},
+		{"not-a-tty", false, false, map[string]string{}, false},
+		{"no-color-flag", true, true, map[string]string{}, false},
+		{"NO_COLOR-env", true, false, map[string]string{"NO_COLOR": "1"}, false},
+		{"dumb-term", true, false, map[string]string{"TERM": "dumb"}, false},
+		{"real-term", true, false, map[string]string{"TERM": "xterm-256color"}, true},
+	}
+	for _, tc := range cases {
+		if got := shouldColor(tc.isTTY, tc.noColor, tc.env); got != tc.want {
+			t.Errorf("%s: shouldColor = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestIsTTYWriterRejectsNonFiles(t *testing.T) {
+	if isTTYWriter(&bytes.Buffer{}) {
+		t.Error("bytes.Buffer should not be a TTY")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "not-a-tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if isTTYWriter(f) {
+		t.Error("regular file should not be a TTY")
+	}
+}
+
+func TestColorizedRenderingUsesANSI(t *testing.T) {
+	s := ansiStyles()
+	root := rootHelp(s)
+	if !strings.Contains(root, "\x1b[1m") || !strings.Contains(root, "\x1b[0m") {
+		t.Error("colorized root help missing bold/reset sequences")
+	}
+	if !strings.Contains(root, s.accent+fmt.Sprintf("%-16s", "task create")) {
+		t.Error("colorized root help should accent padded command names")
+	}
+	cmd := renderCommandHelp("task complete", s)
+	if !strings.Contains(cmd, s.accent+"--summary") {
+		t.Error("colorized command help should accent flag names")
+	}
+	topic := colorizeBlock(topicHelp["workflow"].text, s)
+	if !strings.HasPrefix(topic, s.title+"Agent workflow"+s.reset) {
+		t.Error("colorized topic should style its title line")
+	}
+	if !strings.Contains(topic, s.accent) {
+		t.Error("colorized topic should accent command columns")
+	}
+}
+
+func TestColorizedAndPlainHelpSameVisibleText(t *testing.T) {
+	stripped := ansiEscapes.ReplaceAllString(rootHelp(ansiStyles()), "")
+	if stripped != rootHelp(plainStyles()) {
+		t.Error("stripping ANSI from colorized root help should yield the plain rendering")
 	}
 }
 

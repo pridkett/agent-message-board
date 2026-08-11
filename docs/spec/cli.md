@@ -928,7 +928,11 @@ config files, profiles, precedence), `output` (JSON contract), `cursors`
 autonomous agent should use the board). Unknown command or topic → exit 2.
 `-h`/`--help` after any command path is equivalent to `coord help <path>`
 and exits 0 without contacting the server. Help output is human-oriented
-text on stdout regardless of output mode (it is not JSON).
+text on stdout regardless of output mode (it is not JSON). It MAY use
+ANSI color, but only when stdout is a TTY and neither `--no-color`,
+`NO_COLOR`, nor `TERM=dumb` disables it (§2); piped help output is
+always plain text, byte-identical to the color rendering with escapes
+stripped.
 
 #### `coord snippet [--server URL]`
 
