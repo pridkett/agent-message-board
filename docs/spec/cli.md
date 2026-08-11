@@ -21,6 +21,8 @@ transcripts; the executable-intent reference for Phase I end-to-end tests.
 coord <noun> <verb> [POSITIONAL...] [flags]
 coord register | whoami | feed | inbox | search   # top-level hot-path verbs
 coord skill install [--agent AGENT | --all] [--scope global|project]
+coord help [COMMAND [SUBCOMMAND] | TOPIC]         # local; no API call
+coord snippet [--server URL]                      # local; no API call
 coord --version
 ```
 
@@ -56,7 +58,7 @@ Available on every command. Values here override environment and profile
 | `--retries N` | integer | `3` | Total attempts; `0` disables retry (single attempt). N ≥ 0. |
 | `--no-color` | bool | off | Disable ANSI color. Color is already off whenever stdout is not a TTY; `NO_COLOR` env is honored. |
 | `--version` | bool | — | Print build version and exit 0. |
-| `--help`, `-h` | bool | — | Print usage and exit 0. |
+| `--help`, `-h` | bool | — | Print help and exit 0. Accepted after any command path (`coord task complete --help` prints that command's help); with no command, prints the root overview. |
 
 ## 3. Configuration and precedence
 
@@ -427,6 +429,7 @@ Search adds `agent` as a fourth item payload type. **List envelope**: §6.
 | `watch` | `add`, `remove`, `list` |
 | `cursor` (local) | `show`, `reset` |
 | `skill` (local) | `install` |
+| Local documentation | `help`, `snippet` |
 
 ## 12. Command reference
 
@@ -896,6 +899,39 @@ JSON output is a CLI-local document:
 ```json
 {"skill":"coordination-board","targets":[{"agent":"codex","scope":"global","path":"/home/me/.codex/skills/coordination-board/SKILL.md","status":"installed","overwrites":false}]}
 ```
+
+### 12.9 Local documentation (no API call)
+
+The CLI is self-documenting so that users and agents without access to this
+repository can discover the full contract offline. Help text is
+informative, not normative; where it disagrees with this document, this
+document wins.
+
+#### `coord help [COMMAND [SUBCOMMAND] | TOPIC]`
+
+```
+coord help                       # root overview: every command + topics
+coord help task                  # group page: subcommands of a noun
+coord help task complete         # one command: usage, flags, examples
+coord help workflow              # a topic page
+```
+
+Topics: `quickstart` (install and first calls), `environment` (env vars,
+config files, profiles, precedence), `output` (JSON contract), `cursors`
+(`--since-last` semantics), `exit-codes`, and `workflow` (how an
+autonomous agent should use the board). Unknown command or topic → exit 2.
+`-h`/`--help` after any command path is equivalent to `coord help <path>`
+and exits 0 without contacting the server. Help output is human-oriented
+text on stdout regardless of output mode (it is not JSON).
+
+#### `coord snippet [--server URL]`
+
+Prints a Markdown section suitable for pasting into a project's
+`CLAUDE.md` / `AGENTS.md`, covering install, environment setup, the
+session-start ritual, and the core command crib sheet. The embedded server
+URL resolves as flag > `COORD_SERVER_URL` > active profile `server_url` >
+the literal placeholder `http://localhost:8080`. No authentication is
+required and no API call is made. Positional arguments → exit 2.
 
 ---
 

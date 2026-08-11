@@ -23,14 +23,6 @@ import (
 
 var version = "dev"
 
-const usage = `usage: coord <noun> <verb> [args] [flags]
-       coord register | whoami | feed | inbox | search
-       coord skill install [--agent AGENT | --all] [--scope global|project]
-       coord --version
-
-The full command contract is documented in docs/spec/cli.md.
-`
-
 type cliConfig struct {
 	DefaultProfile string                `json:"default_profile"`
 	Profiles       map[string]cliProfile `json:"profiles"`
@@ -85,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	if len(args) == 0 {
-		_, _ = fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprint(stderr, rootHelp())
 		return 2, nil
 	}
 	if args[0] == "--version" {
@@ -96,10 +88,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return 0, nil
 	}
 	if args[0] == "--help" || args[0] == "-h" {
-		if len(args) != 1 {
-			return 2, fmt.Errorf("error: %s does not accept arguments", args[0])
-		}
-		_, _ = fmt.Fprint(stdout, usage)
+		_, _ = fmt.Fprint(stdout, rootHelp())
 		return 0, nil
 	}
 
@@ -108,7 +97,10 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return 2, err
 	}
 	if len(remaining) == 0 {
-		return 2, errors.New("error: missing command")
+		return 2, errors.New("error: missing command; run 'coord help'")
+	}
+	if path, ok := helpRequest(remaining); ok {
+		return runHelp(path, stdout)
 	}
 	if globals.JSON && globals.NoJSON {
 		return 2, errors.New("error: --json and --no-json are mutually exclusive")
@@ -119,6 +111,10 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	client = withTraceparent(client, envMap(env))
 
 	switch remaining[0] {
+	case "help":
+		return runHelp(remaining[1:], stdout)
+	case "snippet":
+		return runSnippet(remaining[1:], globals, stdout, env)
 	case "register":
 		return runRegister(remaining[1:], globals, stdout, stderr, env, client)
 	case "whoami":
@@ -146,7 +142,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	case "skill":
 		return runSkill(remaining[1:], globals, stdout, env)
 	default:
-		return 2, fmt.Errorf("error: unknown command %q; see docs/spec/cli.md", remaining[0])
+		return 2, fmt.Errorf("error: unknown command %q; run 'coord help' for the command list", remaining[0])
 	}
 }
 
