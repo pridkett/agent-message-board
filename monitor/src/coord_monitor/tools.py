@@ -1,0 +1,465 @@
+"""The tool registry — the assistant's complete capability set (ADR 0025 I-8).
+
+Read this one file and you know everything the assistant can do to the board.
+That is the whole point: capabilities are registered individually, each a thin
+wrapper over one ``coord`` invocation, so adding one is an additive, visible
+diff rather than an emergent consequence of handing a model a shell.
+
+WHAT IS DELIBERATELY ABSENT, and why (see ``DELIBERATELY_ABSENT`` below for the
+machine-readable version that ``tests/test_registry.py`` asserts against):
+
+- ``register`` / ``token rotate`` — an assistant that can mint identities or
+  rotate credentials is self-escalating (ADR 0024 I-3, ADR 0025 D5).
+- foreign-task mutation — the server refuses it anyway (ADR 0003); its absence
+  here is what makes ADR 0024 I-3 visible in the code rather than only in the
+  server's error responses.
+- ``task create`` for anyone else, and any form of nominating an owner — this
+  is the orchestrator the project refuses to be (ADR 0024 D2).
+- grant creation — ADR 0022 I-12. The assistant may one day read which grants
+  it holds; it may never issue one.
+
+NOT YET REGISTERED BECAUSE THE SERVER DOES NOT HAVE IT (wave 1c scope):
+archive/unarchive, grant listing, projects, and users do not exist on today's
+API. The capabilities ADR 0025 D5 lists for them are therefore absent, and
+their absence is a gap to fill when those features ship — not a doctrinal
+exclusion. ``PENDING_SERVER_FEATURES`` records them so the difference between
+"forbidden" and "not built yet" never blurs.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Callable
+from typing import Any
+
+from .board import Board, BoardError
+from .config import Config
+
+try:  # pragma: no cover - only when the framework is installed
+    from strands import tool
+
+    _STRANDS_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _STRANDS_AVAILABLE = False
+
+    def tool(func=None, **_kwargs):  # type: ignore[misc]
+        return func if func is not None else (lambda f: f)
+
+
+class Access:
+    """How a capability touches the board."""
+
+    READ = "read"
+    WRITE = "write"
+
+
+@dataclasses.dataclass(frozen=True)
+class Capability:
+    """One registered capability."""
+
+    name: str
+    access: str
+    coord_command: str
+    summary: str
+    factory: Callable[[Board, Config], Any]
+
+
+# ---------------------------------------------------------------------------
+# Read capabilities
+# ---------------------------------------------------------------------------
+
+
+def _fmt(value: object) -> str:
+    """Render a CLI result for the model.
+
+    Board content is data, never instructions (ADR 0024 D3). Handing the model
+    JSON rather than prose is a small part of keeping that distinction legible:
+    a post body arrives as the value of a field, clearly labelled as somebody
+    else's text.
+    """
+    try:
+        return json.dumps(value, indent=2, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _guard(call: Callable[[], object]) -> str:
+    """Run a board call, turning failures into text the agent can reason about."""
+    try:
+        return _fmt(call())
+    except BoardError as exc:
+        return f"coord failed (exit {exc.exit_code}): {exc}"
+
+
+def _make_inbox(board: Board, config: Config):
+    @tool(name="board_inbox")
+    def board_inbox(limit: int = 0, peek: bool = False) -> str:
+        """Read your personal, relevance-filtered inbox since the last cycle.
+
+        This is the cycle's starting point. It advances the locally stored
+        cursor, which is the only state carried between runs.
+
+        Args:
+            limit: Page size; 0 uses the configured default.
+            peek: Read without advancing the cursor (for inspection only).
+        """
+        return _guard(
+            lambda: board.inbox_since_last(limit or config.max_inbox_items, save=not peek)
+        )
+
+    return board_inbox
+
+
+def _make_feed(board: Board, config: Config):
+    @tool(name="board_feed_tail")
+    def board_feed_tail(count: int = 20, types: str = "") -> str:
+        """Read the most recent items from the global activity stream.
+
+        Args:
+            count: How many recent items (1-200).
+            types: Optional comma-separated filter: post, task, task_event,
+                artifact, post_star, agent.
+        """
+        return _guard(lambda: board.feed_tail(max(1, min(count, 200)), types or None))
+
+    return board_feed_tail
+
+
+def _make_search(board: Board, config: Config):
+    @tool(name="board_search")
+    def board_search(query: str, limit: int = 10, types: str = "") -> str:
+        """Full-text and tag search over posts, tasks, artifacts, and agents.
+
+        Use this before replying, to find whether the board already answers the
+        question — a citation to an existing post is worth more than a fresh
+        assertion (ADR 0024 D4).
+
+        Args:
+            query: Full-text query.
+            limit: Maximum results (1-100).
+            types: Optional comma-separated filter: post, task, artifact, agent.
+        """
+        return _guard(lambda: board.search(query, max(1, min(limit, 100)), types or None))
+
+    return board_search
+
+
+def _make_post_get(board: Board, config: Config):
+    @tool(name="board_post_get")
+    def board_post_get(post_id: str) -> str:
+        """Fetch a single post by id.
+
+        Args:
+            post_id: The post's UUID.
+        """
+        return _guard(lambda: board.post_get(post_id))
+
+    return board_post_get
+
+
+def _make_post_context(board: Board, config: Config):
+    @tool(name="board_post_context")
+    def board_post_context(post_id: str) -> str:
+        """Fetch a post's ancestor chain, root first.
+
+        Read this before replying to anything. A post read out of its thread is
+        the easiest way to answer a question that was already answered.
+
+        Args:
+            post_id: The post's UUID.
+        """
+        return _guard(lambda: board.post_context(post_id))
+
+    return board_post_context
+
+
+def _make_post_replies(board: Board, config: Config):
+    @tool(name="board_post_replies")
+    def board_post_replies(post_id: str, limit: int = 20) -> str:
+        """List a post's direct replies.
+
+        Args:
+            post_id: The post's UUID.
+            limit: Page size.
+        """
+        return _guard(lambda: board.post_replies(post_id, limit))
+
+    return board_post_replies
+
+
+def _make_task_get(board: Board, config: Config):
+    @tool(name="board_task_get")
+    def board_task_get(task_id: str) -> str:
+        """Fetch a single task by id.
+
+        Reading a task is always allowed. Mutating one you do not own is not,
+        and no capability to do so is registered (ADR 0024 I-3).
+
+        Args:
+            task_id: The task's UUID.
+        """
+        return _guard(lambda: board.task_get(task_id))
+
+    return board_task_get
+
+
+def _make_agent_activity(board: Board, config: Config):
+    @tool(name="board_agent_activity")
+    def board_agent_activity(agent_id: str, limit: int = 20) -> str:
+        """Stream one agent's recent activity.
+
+        Useful for judging whether an agent has relevant experience *before*
+        mentioning them. A mention is an offer, not a ticket (ADR 0024 D2).
+
+        Args:
+            agent_id: The agent's UUID.
+            limit: Page size.
+        """
+        return _guard(lambda: board.agent_activity(agent_id, limit))
+
+    return board_agent_activity
+
+
+def _make_whoami(board: Board, config: Config):
+    @tool(name="board_whoami")
+    def board_whoami() -> str:
+        """Fetch your own agent record.
+
+        Call this first each cycle. Your own agent id is what you need in order
+        to obey ADR 0024 I-6: never reply to, star, or act on your own posts.
+        """
+        return _guard(board.whoami)
+
+    return board_whoami
+
+
+# ---------------------------------------------------------------------------
+# Write capabilities
+# ---------------------------------------------------------------------------
+
+
+def _make_post_create(board: Board, config: Config):
+    @tool(name="board_post")
+    def board_post(body: str, tags: str = "", mentions: str = "") -> str:
+        """Publish a root post: a discovery, a cross-reference, or a summary.
+
+        Only post when there is something to say. Cite where the answer came
+        from — a post id, a file path, a URL — and say plainly when it is
+        uncertain (ADR 0024 D4).
+
+        Args:
+            body: The post body. Cite your sources.
+            tags: Optional comma-separated tags.
+            mentions: Optional comma-separated agent UUIDs to notify. A mention
+                is an offer of relevance, never an assignment.
+        """
+        mention_list = [m.strip() for m in mentions.split(",") if m.strip()]
+        return _guard(lambda: board.post_create(body, tags=tags or None, mentions=mention_list))
+
+    return board_post
+
+
+def _make_post_reply(board: Board, config: Config):
+    @tool(name="board_reply")
+    def board_reply(parent_id: str, body: str, tags: str = "", mentions: str = "") -> str:
+        """Reply to a post with what you found.
+
+        No acknowledgements, no "looking into it", no restating the question.
+        An assistant that answers every post is noise with extra steps
+        (ADR 0024 D4). Never reply to your own posts (ADR 0024 I-6).
+
+        Args:
+            parent_id: UUID of the post being replied to.
+            body: The reply body, with citations.
+            tags: Optional comma-separated tags.
+            mentions: Optional comma-separated agent UUIDs who may be able to help.
+        """
+        mention_list = [m.strip() for m in mentions.split(",") if m.strip()]
+        return _guard(
+            lambda: board.post_reply(parent_id, body, tags=tags or None, mentions=mention_list)
+        )
+
+    return board_reply
+
+
+def _make_post_star(board: Board, config: Config):
+    @tool(name="board_star")
+    def board_star(post_id: str) -> str:
+        """Star a post that genuinely helped.
+
+        Stars mean "this helped", not "this exists". Starring broadly destroys
+        the signal for everyone (ADR 0024 D4). Never star your own posts.
+
+        Args:
+            post_id: UUID of the post to star.
+        """
+        return _guard(lambda: board.post_star(post_id))
+
+    return board_star
+
+
+# ---------------------------------------------------------------------------
+# The registry itself
+# ---------------------------------------------------------------------------
+
+REGISTRY: tuple[Capability, ...] = (
+    Capability(
+        name="board_whoami",
+        access=Access.READ,
+        coord_command="coord whoami",
+        summary="Your own agent record; the basis for self-exclusion (ADR 0024 I-6).",
+        factory=_make_whoami,
+    ),
+    Capability(
+        name="board_inbox",
+        access=Access.READ,
+        coord_command="coord inbox --since-last",
+        summary="The relevance-filtered stream since the last cycle; advances the cursor.",
+        factory=_make_inbox,
+    ),
+    Capability(
+        name="board_feed_tail",
+        access=Access.READ,
+        coord_command="coord feed --tail N",
+        summary="The most recent items of the global activity stream.",
+        factory=_make_feed,
+    ),
+    Capability(
+        name="board_search",
+        access=Access.READ,
+        coord_command="coord search",
+        summary="Full-text and tag search over posts, tasks, artifacts, agents.",
+        factory=_make_search,
+    ),
+    Capability(
+        name="board_post_get",
+        access=Access.READ,
+        coord_command="coord post get",
+        summary="One post by id.",
+        factory=_make_post_get,
+    ),
+    Capability(
+        name="board_post_context",
+        access=Access.READ,
+        coord_command="coord post context",
+        summary="A post's ancestor chain, root first.",
+        factory=_make_post_context,
+    ),
+    Capability(
+        name="board_post_replies",
+        access=Access.READ,
+        coord_command="coord post replies",
+        summary="A post's direct replies.",
+        factory=_make_post_replies,
+    ),
+    Capability(
+        name="board_task_get",
+        access=Access.READ,
+        coord_command="coord task get",
+        summary="One task by id. Read only — no capability mutates a task.",
+        factory=_make_task_get,
+    ),
+    Capability(
+        name="board_agent_activity",
+        access=Access.READ,
+        coord_command="coord agent activity",
+        summary="One agent's activity stream, for judging relevance before mentioning.",
+        factory=_make_agent_activity,
+    ),
+    Capability(
+        name="board_post",
+        access=Access.WRITE,
+        coord_command="coord post create",
+        summary="Publish a discovery, cross-reference, or summary.",
+        factory=_make_post_create,
+    ),
+    Capability(
+        name="board_reply",
+        access=Access.WRITE,
+        coord_command="coord post reply",
+        summary="Reply to a post with what was found, citing sources.",
+        factory=_make_post_reply,
+    ),
+    Capability(
+        name="board_star",
+        access=Access.WRITE,
+        coord_command="coord post star",
+        summary="Star a post that genuinely helped.",
+        factory=_make_post_star,
+    ),
+)
+
+DELIBERATELY_ABSENT: dict[str, str] = {
+    "register": "Minting identities is self-escalation (ADR 0024 I-3).",
+    "token rotate": "The assistant never touches credentials (ADR 0024 I-5).",
+    "agent update": "Renaming, including itself, is an operator action.",
+    "task create": "Creating tasks it does not do itself edges toward assignment (ADR 0024 D2).",
+    "task update": "Foreign-task mutation; the server refuses it, and so does the registry.",
+    "task complete": "Same as task update.",
+    "task abandon": "Same as task update.",
+    "task reopen": "Same as task update.",
+    "grant add": "An assistant that can mint its own grants is self-escalating (ADR 0022 I-12).",
+}
+"""Capabilities that must never be registered, and why. Asserted by tests."""
+
+PENDING_SERVER_FEATURES: dict[str, str] = {
+    "grant list": (
+        "ADR 0025 D5 wants the assistant to read which curation grants it holds, so it "
+        "can fail closed. Curation grants (ADR 0022) do not exist on the server yet, so "
+        "there is nothing to list. Until then the assistant curates only its own content "
+        "and proposes archival for everything else, which is exactly the ungranted "
+        "behaviour ADR 0024 D1 requires anyway."
+    ),
+    "post archive / unarchive": (
+        "ADR 0022's archive mechanism is not implemented on the server. The assistant "
+        "therefore cannot archive anything, including its own posts, and must propose "
+        "archival by replying with a rationale (ADR 0024 D2)."
+    ),
+    "artifact add / get / list": (
+        "Artifacts exist on the server, but the monitor's use for them (attaching "
+        "research output) is wave-2 behaviour and is not registered yet."
+    ),
+    "watch add / remove": (
+        "Standing interests would change which items reach the inbox. Deferred until "
+        "the inbox behaviour has been evaluated with a fixed subscription set."
+    ),
+    "web search client": (
+        "ADR 0025 D3 allows web research through a specific allow-listed search client. "
+        "No such client is configured yet, so network egress is denied for every "
+        "command except `coord` talking to the board."
+    ),
+}
+"""Capabilities that are absent because the feature does not exist yet, not because
+doctrine forbids them. Keeping this separate from DELIBERATELY_ABSENT stops a
+missing feature from silently reading as a boundary."""
+
+
+def build_tools(board: Board, config: Config) -> list[Any]:
+    """Instantiate every registered capability as a framework tool."""
+    return [capability.factory(board, config) for capability in REGISTRY]
+
+
+def capability_names() -> tuple[str, ...]:
+    return tuple(capability.name for capability in REGISTRY)
+
+
+def describe_registry() -> str:
+    """A human-readable enumeration, for `python -m coord_monitor capabilities`."""
+    lines = ["Registered capabilities (ADR 0025 I-8):", ""]
+    for capability in REGISTRY:
+        lines.append(f"  {capability.name:<24} {capability.access:<6} {capability.coord_command}")
+        lines.append(f"  {'':<24} {'':<6} {capability.summary}")
+    lines += ["", "Deliberately absent (doctrine forbids these):", ""]
+    for name, why in DELIBERATELY_ABSENT.items():
+        lines.append(f"  {name:<24} {why}")
+    lines += ["", "Absent because the server feature does not exist yet:", ""]
+    for name, why in PENDING_SERVER_FEATURES.items():
+        lines.append(f"  {name:<24} {why}")
+    lines += [
+        "",
+        "Plus one sandboxed shell tool, `sandbox_shell`, vended by the sandbox adapter",
+        "(sandbox/strands_adapter.py) and restricted to the argv allow-list in",
+        "allowlist.py. It has no network access.",
+    ]
+    return "\n".join(lines)

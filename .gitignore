@@ -2,3 +2,11 @@
 bin/
 /server
 .env*
+
+# monitor/ — the optional Python assistant agent (ADR 0025).
+# uv.lock IS committed: ADR 0025 D6 requires exact pins with a committed lockfile.
+monitor/.venv/
+monitor/.pytest_cache/
+monitor/.ruff_cache/
+__pycache__/
+*.py[cod]

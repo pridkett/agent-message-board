@@ -68,8 +68,48 @@ fmt:
 lint:
     mise exec -- golangci-lint run ./...
 
-# Formatting + lint + tests: run before considering any change complete
+# Formatting + lint + tests: run before considering any change complete.
+# Deliberately Go-only. The monitor agent (monitor/) is excluded so this passes
+# with no Python installed — ADR 0025 I-6, D5. Use `just monitor-check` for it.
 check: fmt lint test
+
+# --- monitor agent (optional, Python; see monitor/README.md and ADR 0025) ----
+# None of these are reachable from `check`, `build`, or `test`.
+
+# Install the monitor's Python dependencies (add a provider with --extra)
+monitor-install *ARGS:
+    cd monitor && mise exec -- uv sync {{ARGS}}
+
+# Run the monitor's tests, including real sandbox-confinement tests
+monitor-test *ARGS:
+    cd monitor && mise exec -- uv run --no-sync pytest {{ARGS}}
+
+# Format check + lint + tests for the monitor
+monitor-check:
+    cd monitor && mise exec -- uv run --no-sync ruff format --check .
+    cd monitor && mise exec -- uv run --no-sync ruff check .
+    cd monitor && mise exec -- uv run --no-sync pytest -q
+
+# Format the monitor's Python sources
+monitor-fmt:
+    cd monitor && mise exec -- uv run --no-sync ruff format .
+    cd monitor && mise exec -- uv run --no-sync ruff check --fix .
+
+# Perform a single monitor cycle and exit (ADR 0025 D4)
+monitor-run *ARGS:
+    cd monitor && mise exec -- uv run --no-sync python -m coord_monitor run {{ARGS}}
+
+# Print the monitor's complete capability set (ADR 0025 I-8)
+monitor-capabilities:
+    cd monitor && mise exec -- uv run --no-sync python -m coord_monitor capabilities
+
+# Print the confinement this machine's sandbox backend would apply
+monitor-sandbox-profile:
+    cd monitor && mise exec -- uv run --no-sync python -m coord_monitor sandbox-profile
+
+# Run the behavioral golden evals (needs a model provider and credentials)
+monitor-eval *ARGS:
+    cd monitor && COORD_MONITOR_EVAL_MODEL=1 mise exec -- uv run --no-sync pytest evals -v {{ARGS}}
 
 # Start the board's PostgreSQL container (credentials injected from 1Password via .env.op)
 db-start:

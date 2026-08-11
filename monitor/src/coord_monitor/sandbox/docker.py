@@ -1,0 +1,176 @@
+"""Linux backend: one throwaway container per command (ADR 0025 D3).
+
+``docker run --rm --network=none --read-only``, non-root, with memory and PID
+limits and a single writable scratch mount.
+
+This is deliberately *not* the framework's own ``DockerSandbox``. That class
+takes the id of an already-running container and issues ``docker exec`` into
+it, which means confinement is whatever the operator happened to start the
+container with, and it persists across commands. ADR 0025 D3 asks for the
+opposite: the flags are the boundary, they are stated here, and a container
+does not outlive the command that needed it.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from .base import (
+    DENY,
+    NetworkPolicy,
+    RunResult,
+    Sandbox,
+    SandboxUnavailableError,
+)
+
+CONTAINER_SCRATCH = "/scratch"
+CONTAINER_READ_ROOT = "/mnt"
+
+
+class DockerSandbox(Sandbox):
+    """Run each command in a fresh, read-only, network-less container."""
+
+    name = "docker"
+
+    def __init__(
+        self,
+        *,
+        scratch_dir: Path,
+        image: str,
+        read_roots: Sequence[Path] = (),
+        write_roots: Sequence[Path] = (),
+        memory_mb: int = 1024,
+        pids_limit: int = 256,
+        cpus: str | None = None,
+        user: str = "65534:65534",
+        network_name: str | None = None,
+        docker_bin: str | None = None,
+    ) -> None:
+        super().__init__(scratch_dir=scratch_dir, read_roots=read_roots)
+        self.image = image
+        self.write_roots = tuple(Path(p).resolve() for p in write_roots)
+        self.memory_mb = memory_mb
+        self.pids_limit = pids_limit
+        self.cpus = cpus
+        self.user = user
+        # ADR 0025 D3 denies egress by default. Reaching a board server that is
+        # not on the container host needs *some* network, and Docker's unit of
+        # network policy is a network, not a host. So the operator names a
+        # user-defined network they have constrained (firewall rules, an
+        # egress proxy) and we attach to it only for board calls. Without this
+        # set, board calls on Linux fall back to the host gateway alias.
+        self.network_name = network_name
+        self.docker_bin = docker_bin or shutil.which("docker") or "docker"
+        if not shutil.which(self.docker_bin) and not Path(self.docker_bin).exists():
+            raise SandboxUnavailableError(
+                "docker was not found on PATH; set COORD_MONITOR_DOCKER_BIN or "
+                "COORD_MONITOR_SANDBOX=srt on macOS."
+            )
+
+    def container_path(self, host_path: Path) -> str:
+        """Map a host path into the container's view of it."""
+        host_path = Path(host_path).resolve()
+        if host_path == self.scratch_dir or self.scratch_dir in host_path.parents:
+            return str(Path(CONTAINER_SCRATCH) / host_path.relative_to(self.scratch_dir))
+        for root in self.read_roots:
+            if host_path == root or root in host_path.parents:
+                return str(Path(CONTAINER_READ_ROOT) / root.name / host_path.relative_to(root))
+        raise SandboxUnavailableError(
+            f"{host_path} is not inside the scratch directory or any configured read root, "
+            "so it is not visible inside the sandbox."
+        )
+
+    def build_docker_argv(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None,
+        network: NetworkPolicy,
+        env: Mapping[str, str] | None,
+    ) -> list[str]:
+        """Return the full ``docker run`` argv. Exposed so tests can assert the flags."""
+        run: list[str] = [
+            self.docker_bin,
+            "run",
+            "--rm",
+            "--read-only",
+            f"--user={self.user}",
+            f"--memory={self.memory_mb}m",
+            # Without a swap limit equal to memory, a container can swap past
+            # --memory and the limit means much less than it looks like.
+            f"--memory-swap={self.memory_mb}m",
+            f"--pids-limit={self.pids_limit}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+        ]
+        if self.cpus:
+            run.append(f"--cpus={self.cpus}")
+
+        if not network.hosts:
+            run.append("--network=none")
+        elif self.network_name:
+            run.append(f"--network={self.network_name}")
+        else:
+            run.append("--network=bridge")
+            run.append("--add-host=host.docker.internal:host-gateway")
+
+        # A --read-only container still needs somewhere to put temporary files.
+        run.append("--tmpfs=/tmp:rw,noexec,nosuid,size=64m")
+        run.append(f"--volume={self.scratch_dir}:{CONTAINER_SCRATCH}:rw")
+        for root in self.write_roots:
+            run.append(f"--volume={root}:{CONTAINER_SCRATCH}/{root.name}:rw")
+        for root in self.read_roots:
+            run.append(f"--volume={root}:{CONTAINER_READ_ROOT}/{root.name}:ro")
+
+        for key, value in (env or {}).items():
+            run.append(f"--env={key}={value}")
+
+        run.append(f"--workdir={self.container_path(cwd) if cwd else CONTAINER_SCRATCH}")
+        run.append(self.image)
+        run.extend(argv)
+        return run
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        timeout: float = 60.0,
+        network: NetworkPolicy = DENY,
+        env: Mapping[str, str] | None = None,
+    ) -> RunResult:
+        docker_argv = self.build_docker_argv(argv, cwd=cwd, network=network, env=env)
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(  # noqa: S603 - argv vector, never a shell
+                docker_argv,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=os.environ.copy(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            return RunResult(
+                argv=tuple(argv),
+                exit_code=124,
+                stdout=exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                stderr=(
+                    (exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
+                    + f"\n[timed out after {timeout}s]"
+                ),
+                duration_s=time.monotonic() - started,
+                timed_out=True,
+            )
+        return RunResult(
+            argv=tuple(argv),
+            exit_code=completed.returncode,
+            stdout=completed.stdout or "",
+            stderr=completed.stderr or "",
+            duration_s=time.monotonic() - started,
+        )

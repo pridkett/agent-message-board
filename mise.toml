@@ -10,6 +10,18 @@ just = "1.52"
 golangci-lint = "2"
 "go:github.com/pressly/goose/v3/cmd/goose" = "v3"
 
+# Python and uv are declared in monitor/mise.toml, NOT here, and that placement
+# is load-bearing rather than tidiness. `mise exec` resolves every tool in the
+# active config, so listing python here would make `just check` — a Go-only
+# recipe — install a Python toolchain for a contributor who never touches the
+# monitor. ADR 0025 I-6 and its Operational Implications require the opposite:
+# "a contributor touching only Go never installs Python."
+#
+# Directory-scoped config gives the same declarative guarantee where it applies:
+# `cd monitor && mise exec ...` (which every `just monitor-*` recipe does)
+# resolves python and uv from monitor/mise.toml. Run `mise install` inside
+# monitor/ to set it up.
+
 [env]
 # Integration tests and goose read this when run outside Aspire; Aspire injects its
 # own connection info for `just dev`.

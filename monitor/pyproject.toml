@@ -1,0 +1,62 @@
+[project]
+name = "coord-monitor"
+version = "0.1.0"
+description = "Reference assistant agent for the agent message board (ADR 0024 doctrine, ADR 0025 runtime)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+# ADR 0025 D6: exact pins, committed lockfile. Bumping any of these is a
+# deliberate act, because the sandbox surface is the newest thing here.
+dependencies = [
+    "strands-agents==1.51.0",
+    "strands-agents-tools==0.8.6",
+]
+
+[project.optional-dependencies]
+# Model providers are extras on purpose: ADR 0025 I-7 says the provider is
+# configuration, so the *installed* provider is an operator decision too.
+anthropic = ["strands-agents[anthropic]==1.51.0"]
+openai = ["strands-agents[openai]==1.51.0"]
+gemini = ["strands-agents[gemini]==1.51.0"]
+litellm = ["strands-agents[litellm]==1.51.0"]
+ollama = ["strands-agents[ollama]==1.51.0"]
+otel = ["strands-agents[otel]==1.51.0"]
+
+# Anthropic's sandbox-runtime. Optional because it is a research preview
+# (ADR 0025 D3 says so explicitly) and requires Python >=3.11, while this
+# package targets >=3.10. The default macOS backend therefore drives
+# /usr/bin/sandbox-exec directly; see sandbox/srt.py.
+srt = ["sandbox-runtime==0.2.0 ; python_version >= '3.11'"]
+
+evals = ["strands-agents-evals==1.1.0"]
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+    "pytest-asyncio==1.2.0",
+    "ruff==0.14.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/coord_monitor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "evals"]
+asyncio_mode = "auto"
+markers = [
+    "macos: requires macOS and /usr/bin/sandbox-exec",
+    "docker: requires a working Docker daemon",
+    "model: requires live model provider credentials",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

@@ -1,0 +1,16 @@
+# Toolchain for monitor/ only — the optional assistant agent (ADR 0025).
+#
+# Declared here rather than in the repository-root mise.toml on purpose.
+# `mise exec` resolves every tool in the active config, so a root-level python
+# entry would make the Go-only `just check` install a Python toolchain. ADR 0025
+# I-6 requires that the server, the CLI, and the production deployment have no
+# dependency on Python or on any model provider, and its Operational
+# Implications spell out the consequence: "a contributor touching only Go never
+# installs Python."
+#
+# The `just monitor-*` recipes all `cd monitor` first, so they pick this up.
+# Run `mise install` in this directory once, then `just monitor-install`.
+
+[tools]
+python = "3.12"
+uv = "0.12"
