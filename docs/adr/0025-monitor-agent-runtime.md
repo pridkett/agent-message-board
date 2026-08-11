@@ -41,14 +41,30 @@ plus PostgreSQL).
 `strands-agents` (Python ≥3.10, Apache-2.0), with `strands-agents-tools` and
 `strands-agents-evals`.
 
-The deciding property is that **`Sandbox` is a framework primitive**. Configuring a
-sandbox on the agent vends a sandbox-routed shell tool automatically, with Docker
-and SSH backends supplied and a documented interface for custom backends. Every
-other candidate requires writing the shell tool and its confinement by hand, which
-means the doctrinal requirement of ADR 0024 D3 would live entirely in bespoke code
-rather than in the framework's grain. Model support (Anthropic, OpenAI, Google,
-LiteLLM, Ollama) is orthogonal to the sandbox, so the sandboxed shell and model
-agnosticism compose rather than conflict.
+The deciding property is that **`Sandbox` is a framework primitive**: a first-class
+abstraction that execution is routed through, with backends supplied and a
+documented interface for custom ones. Every other candidate requires writing the
+shell tool and its confinement by hand, which means the doctrinal requirement of
+ADR 0024 D3 would live entirely in bespoke code rather than in the framework's
+grain. Model support (Anthropic, OpenAI, Google, LiteLLM, Ollama) is orthogonal to
+the sandbox, so the sandboxed shell and model agnosticism compose rather than
+conflict.
+
+> **Correction (2026-08-11, found during implementation).** This decision
+> originally claimed that configuring a sandbox "vends a sandbox-routed shell tool
+> automatically." That is not true of `strands-agents` 1.51.0: `Sandbox.get_tools()`
+> returns an empty list and `PosixShellSandbox` does not override it, so
+> `Agent(sandbox=...)` routes built-in tools but registers no shell. The
+> implementation vends the shell explicitly by overriding `get_tools()`, with a
+> test pinning the tool count so a future upgrade cannot silently drop it.
+> The substantive basis for choosing Strands survives — the sandbox is still a
+> framework primitive and still composes with model agnosticism — but the wiring is
+> one explicit method, not automatic. Two related corrections: `sandbox-runtime` is
+> an optional extra and a research preview requiring Python 3.11 against this
+> project's 3.10 floor, so D3's macOS backend drives Seatbelt via `sandbox-exec`
+> directly; and the Docker backend deliberately does **not** use the framework's
+> `DockerSandbox`, which `docker exec`s into a pre-existing container whose
+> confinement flags the caller does not control.
 
 It also supplies the extensibility ADR 0024 anticipates without a second dependency:
 multi-agent composition (agents-as-tools, handoffs, swarm, graph), lifecycle hooks,

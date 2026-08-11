@@ -1106,32 +1106,19 @@ func doJSON(ctx context.Context, client *http.Client, g globals, method, serverU
 	var lastBody []byte
 	var replayed bool
 	for attempt := 1; attempt <= attempts; attempt++ {
-		reqCtx, cancel := context.WithTimeout(ctx, g.Timeout)
-		req, err := http.NewRequestWithContext(reqCtx, method, buildURL(serverURL, path, query), bytes.NewReader(body))
-		if err != nil {
-			cancel()
+		status, payload, wasReplayed, err := doJSONAttempt(ctx, client, g, method, serverURL, path, query, body, token, idempotencyKey)
+		if errors.Is(err, errBadRequest) {
 			return 1, []byte(`{"error":{"code":"invalid_request","message":"invalid request"}}`), false
 		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json; charset=utf-8")
-		}
-		req.Header.Set("Accept", "application/json")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		if idempotencyKey != "" {
-			req.Header.Set("Idempotency-Key", idempotencyKey)
-		}
-		resp, err := client.Do(req)
-		cancel()
 		if err != nil {
+			// Covers both a failed dial and a body that could not be read to
+			// completion. A partially-read body is never reported as a result:
+			// returning it would hand the caller invalid JSON under a 2xx status,
+			// which is indistinguishable from a genuine short response.
 			lastStatus = 0
 			lastBody = []byte(fmt.Sprintf(`{"error":{"code":"unavailable","message":%q}}`, "request failed"))
 		} else {
-			replayed = resp.Header.Get("Idempotency-Replayed") == "true"
-			lastStatus = resp.StatusCode
-			lastBody, _ = io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
+			lastStatus, lastBody, replayed = status, payload, wasReplayed
 			if !retryableStatus(lastStatus) {
 				return lastStatus, lastBody, replayed
 			}
@@ -1141,6 +1128,54 @@ func doJSON(ctx context.Context, client *http.Client, g globals, method, serverU
 		}
 	}
 	return lastStatus, lastBody, replayed
+}
+
+// errBadRequest marks a request that could not be constructed at all, which no
+// amount of retrying will fix.
+var errBadRequest = errors.New("coord: malformed request")
+
+// doJSONAttempt performs one HTTP exchange and reads the response body to
+// completion.
+//
+// The per-attempt context governs the ENTIRE exchange, including the response
+// body: client.Do returns as soon as the headers arrive, while the body is still
+// streaming. Cancelling at that point truncates the body — and because
+// io.ReadAll returns the bytes it managed to read alongside its error, a
+// discarded error yields a partial document carrying a 200 status. Symptoms are
+// size-dependent (small bodies fit the first buffer) and intermittent, which
+// makes it very hard to attribute. Hence: cancel is deferred until the body is
+// fully read, and the read error is returned rather than dropped.
+func doJSONAttempt(ctx context.Context, client *http.Client, g globals, method, serverURL, path string, query url.Values, body []byte, token, idempotencyKey string) (int, []byte, bool, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, g.Timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, method, buildURL(serverURL, path, query), bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, false, errBadRequest
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	}
+	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	replayed := resp.Header.Get("Idempotency-Replayed") == "true"
+	payload, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, replayed, err
+	}
+	return resp.StatusCode, payload, replayed, nil
 }
 
 func handleHTTPResult(status int, body []byte, replayed bool, stdout, stderr io.Writer, quiet bool) int {
