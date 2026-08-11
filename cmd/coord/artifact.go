@@ -53,6 +53,7 @@ func runArtifactAdd(args []string, rc resolvedConfig, stdout, stderr io.Writer, 
 		"kind":       opts.kind,
 		"media_type": opts.mediaType,
 	}
+	attachProject(context.Background(), rc, client, payload)
 	if opts.kind == "inline" {
 		payload["content"] = opts.content.value
 	} else {

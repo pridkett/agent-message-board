@@ -44,7 +44,7 @@ type AgentStore interface {
 
 // TaskStore is the persistence surface required by task API endpoints.
 type TaskStore interface {
-	CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error)
+	CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title string, description *string, projectID *uuid.UUID) (domain.Task, error)
 	TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error)
 	UpdateTask(ctx context.Context, taskID, actorAgentID uuid.UUID, update store.TaskUpdate) (domain.Task, error)
 	CompleteTask(ctx context.Context, taskID, actorAgentID uuid.UUID, summary string) (domain.Task, error)
@@ -96,6 +96,16 @@ type SearchStore interface {
 	Search(ctx context.Context, opts store.SearchListOptions) (store.SearchPage, error)
 }
 
+// ProjectStore is the persistence surface required by project API endpoints
+// (ADR 0020). It is wired in as an Option, so a server constructed without it
+// serves 503 on the project routes rather than failing to build.
+type ProjectStore interface {
+	EnsureProject(ctx context.Context, key string, keyKind domain.ProjectKeyKind, name string) (domain.Project, bool, error)
+	ProjectByID(ctx context.Context, id uuid.UUID) (domain.Project, error)
+	ListProjects(ctx context.Context, opts store.ProjectListOptions) (store.ProjectPage, error)
+	ProjectExists(ctx context.Context, id uuid.UUID) (bool, error)
+}
+
 // ReadyChecker reports whether the server can reach required dependencies.
 type ReadyChecker interface {
 	Ping(ctx context.Context) error
@@ -112,6 +122,7 @@ type Server struct {
 	search    SearchStore
 	ready     ReadyChecker
 	idem      IdempotencyStore
+	projects  ProjectStore
 	grace     time.Duration
 }
 
@@ -127,6 +138,11 @@ type Option func(*Server)
 // WithVisibilityGrace overrides the ADR 0005 visibility grace window (GRACE).
 func WithVisibilityGrace(grace time.Duration) Option {
 	return func(s *Server) { s.grace = grace }
+}
+
+// WithProjects enables the ADR 0020 project routes and the `project` filter.
+func WithProjects(projects ProjectStore) Option {
+	return func(s *Server) { s.projects = projects }
 }
 
 // WithSearch sets the search store explicitly, overriding the interface
@@ -191,6 +207,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/watches", s.idempotent(s.handleCreateWatch))
 	mux.HandleFunc("GET /api/v1/watches", s.handleListWatches)
 	mux.HandleFunc("DELETE /api/v1/watches/{id}", s.handleDeleteWatch)
+	// ADR 0020: projects. Lookup by key is ?key= on the collection, never a
+	// path segment — normalized remote-URL keys contain "/".
+	mux.HandleFunc("POST /api/v1/projects", s.idempotent(s.handleEnsureProject))
+	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	mux.HandleFunc("GET /api/v1/projects/{id}", s.handleGetProject)
 	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
@@ -353,8 +374,9 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 type createTaskRequest struct {
-	Title       string  `json:"title"`
-	Description *string `json:"description"`
+	Title       string     `json:"title"`
+	Description *string    `json:"description"`
+	ProjectID   *uuid.UUID `json:"project_id"`
 }
 
 type pageEnvelope[T any] struct {
@@ -370,6 +392,7 @@ type createPostRequest struct {
 	Quotes       []domain.PostQuote `json:"quotes"`
 	Tags         []string           `json:"tags"`
 	Mentions     []uuid.UUID        `json:"mentions"`
+	ProjectID    *uuid.UUID         `json:"project_id"`
 	Metadata     json.RawMessage    `json:"metadata"`
 }
 
@@ -382,6 +405,7 @@ type createArtifactRequest struct {
 	ContentSHA256 json.RawMessage     `json:"content_sha256"`
 	TaskID        *uuid.UUID          `json:"task_id"`
 	OriginPostID  *uuid.UUID          `json:"origin_post_id"`
+	ProjectID     *uuid.UUID          `json:"project_id"`
 	Metadata      json.RawMessage     `json:"metadata"`
 }
 
@@ -404,6 +428,7 @@ type artifactResponse struct {
 	ContentSHA256    *string             `json:"content_sha256"`
 	TaskID           *uuid.UUID          `json:"task_id"`
 	OriginPostID     *uuid.UUID          `json:"origin_post_id"`
+	ProjectID        *uuid.UUID          `json:"project_id"`
 	Metadata         json.RawMessage     `json:"metadata"`
 	CreatedAt        time.Time           `json:"created_at"`
 }
@@ -461,7 +486,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	task, err := s.tasks.CreateTask(r.Context(), agent.ID, req.Title, req.Description)
+	task, err := s.tasks.CreateTask(r.Context(), agent.ID, req.Title, req.Description, req.ProjectID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "internal server error", nil)
 		return
@@ -687,6 +712,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 		Body:          req.Body,
 		ParentPostID:  req.ParentPostID,
 		TaskID:        req.TaskID,
+		ProjectID:     req.ProjectID,
 		Quotes:        req.Quotes,
 		Tags:          tags,
 		Mentions:      mentions,
@@ -956,6 +982,7 @@ func (s *Server) handleCreateArtifact(w http.ResponseWriter, r *http.Request) {
 		Ref:           req.Ref,
 		TaskID:        req.TaskID,
 		OriginPostID:  req.OriginPostID,
+		ProjectID:     req.ProjectID,
 		Metadata:      metadata,
 	})
 	if err != nil {
@@ -1206,15 +1233,21 @@ func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	limit, cursor, err := parsePagination(r, "inbox", map[string]bool{"limit": true, "cursor": true})
+	limit, cursor, err := parsePagination(r, "inbox", map[string]bool{"limit": true, "cursor": true, "project": true})
+	if err != nil {
+		writeRequestOptionError(w, err)
+		return
+	}
+	project, err := parseOptionalProject(r.URL.Query())
 	if err != nil {
 		writeRequestOptionError(w, err)
 		return
 	}
 	page, err := s.feed.ListInbox(r.Context(), agent.ID, store.FeedListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		Grace:  s.grace,
+		Limit:   limit,
+		Cursor:  cursor,
+		Grace:   s.grace,
+		Project: project,
 	})
 	if err != nil {
 		writeStoreReadError(w, err)
@@ -1892,6 +1925,7 @@ func artifactToResponse(artifact domain.Artifact, collection bool) artifactRespo
 		ContentSHA256: artifact.ContentSHA256,
 		TaskID:        artifact.TaskID,
 		OriginPostID:  artifact.OriginPostID,
+		ProjectID:     artifact.ProjectID,
 		Metadata:      artifact.Metadata,
 		CreatedAt:     artifact.CreatedAt,
 	}
@@ -1939,10 +1973,11 @@ func writeRequestOptionError(w http.ResponseWriter, err error) {
 
 func parseTaskListOptions(r *http.Request, grace time.Duration) (store.TaskListOptions, error) {
 	limit, cursor, err := parsePagination(r, "tasks", map[string]bool{
-		"limit":  true,
-		"cursor": true,
-		"state":  true,
-		"owner":  true,
+		"limit":   true,
+		"cursor":  true,
+		"state":   true,
+		"owner":   true,
+		"project": true,
 	})
 	if err != nil {
 		return store.TaskListOptions{}, err
@@ -1966,21 +2001,28 @@ func parseTaskListOptions(r *http.Request, grace time.Duration) (store.TaskListO
 		owner = &parsedOwner
 	}
 
+	project, err := parseOptionalProject(r.URL.Query())
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
+
 	return store.TaskListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		States: states,
-		Owner:  owner,
-		Grace:  grace,
+		Limit:   limit,
+		Cursor:  cursor,
+		States:  states,
+		Owner:   owner,
+		Project: project,
+		Grace:   grace,
 	}, nil
 }
 
 func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID, grace time.Duration) (store.TaskListOptions, error) {
 	stream := "agent_tasks:" + agentID.String()
 	limit, cursor, err := parsePagination(r, stream, map[string]bool{
-		"limit":  true,
-		"cursor": true,
-		"state":  true,
+		"limit":   true,
+		"cursor":  true,
+		"state":   true,
+		"project": true,
 	})
 	if err != nil {
 		return store.TaskListOptions{}, err
@@ -1989,12 +2031,17 @@ func parseAgentTaskListOptions(r *http.Request, agentID uuid.UUID, grace time.Du
 	if err != nil {
 		return store.TaskListOptions{}, err
 	}
+	project, err := parseOptionalProject(r.URL.Query())
+	if err != nil {
+		return store.TaskListOptions{}, err
+	}
 	return store.TaskListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		States: states,
-		Owner:  &agentID,
-		Grace:  grace,
+		Limit:   limit,
+		Cursor:  cursor,
+		States:  states,
+		Owner:   &agentID,
+		Project: project,
+		Grace:   grace,
 	}, nil
 }
 
@@ -2030,10 +2077,11 @@ func parseTreeDepth(r *http.Request) (int, error) {
 
 func parsePostListOptions(r *http.Request, grace time.Duration) (store.PostListOptions, error) {
 	limit, cursor, err := parsePagination(r, "posts", map[string]bool{
-		"limit":  true,
-		"cursor": true,
-		"author": true,
-		"task":   true,
+		"limit":   true,
+		"cursor":  true,
+		"author":  true,
+		"task":    true,
+		"project": true,
 	})
 	if err != nil {
 		return store.PostListOptions{}, err
@@ -2064,22 +2112,29 @@ func parsePostListOptions(r *http.Request, grace time.Duration) (store.PostListO
 		task = &parsedTask
 	}
 
+	project, err := parseOptionalProject(values)
+	if err != nil {
+		return store.PostListOptions{}, err
+	}
+
 	return store.PostListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		Author: author,
-		Task:   task,
-		Grace:  grace,
+		Limit:   limit,
+		Cursor:  cursor,
+		Author:  author,
+		Task:    task,
+		Project: project,
+		Grace:   grace,
 	}, nil
 }
 
 func parseArtifactListOptions(r *http.Request, grace time.Duration) (store.ArtifactListOptions, error) {
 	limit, cursor, err := parsePagination(r, "artifacts", map[string]bool{
-		"limit":  true,
-		"cursor": true,
-		"author": true,
-		"task":   true,
-		"kind":   true,
+		"limit":   true,
+		"cursor":  true,
+		"author":  true,
+		"task":    true,
+		"kind":    true,
+		"project": true,
 	})
 	if err != nil {
 		return store.ArtifactListOptions{}, err
@@ -2122,20 +2177,26 @@ func parseArtifactListOptions(r *http.Request, grace time.Duration) (store.Artif
 		kind = &parsedKind
 	}
 
+	project, err := parseOptionalProject(values)
+	if err != nil {
+		return store.ArtifactListOptions{}, err
+	}
+
 	return store.ArtifactListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		Author: author,
-		Task:   task,
-		Kind:   kind,
-		Grace:  grace,
+		Limit:   limit,
+		Cursor:  cursor,
+		Author:  author,
+		Task:    task,
+		Kind:    kind,
+		Project: project,
+		Grace:   grace,
 	}, nil
 }
 
 func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
-		if key != "limit" && key != "cursor" && key != "type" && key != "tail" {
+		if key != "limit" && key != "cursor" && key != "type" && key != "tail" && key != "project" {
 			return store.FeedListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
 	}
@@ -2193,12 +2254,17 @@ func parseFeedListOptions(r *http.Request, grace time.Duration) (store.FeedListO
 		}
 		types = append(types, typ)
 	}
+	project, err := parseOptionalProject(values)
+	if err != nil {
+		return store.FeedListOptions{}, err
+	}
 	return store.FeedListOptions{
-		Limit:  limit,
-		Cursor: cursor,
-		Grace:  grace,
-		Types:  types,
-		Tail:   tail,
+		Limit:   limit,
+		Cursor:  cursor,
+		Grace:   grace,
+		Types:   types,
+		Tail:    tail,
+		Project: project,
 	}, nil
 }
 
@@ -2285,6 +2351,23 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		task = &parsedTask
 	}
 
+	var project *uuid.UUID
+	if projectValues := values["project"]; len(projectValues) > 0 {
+		if len(projectValues) > 1 {
+			return store.SearchListOptions{}, requestOptionError{Message: "project filter may appear only once", Field: "project"}
+		}
+		parsedProject, err := uuid.Parse(projectValues[0])
+		if err != nil {
+			return store.SearchListOptions{}, requestOptionError{Message: "invalid project UUID", Field: "project"}
+		}
+		// Agents are never project-scoped (ADR 0020 D3), so a project filter
+		// restricted to agent results can never match anything.
+		if len(typeAllowed) > 0 && !typeAllowed[store.SearchItemPost] && !typeAllowed[store.SearchItemTask] && !typeAllowed[store.SearchItemArtifact] {
+			return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "project filter requires post, task, or artifact results", Field: "project"}
+		}
+		project = &parsedProject
+	}
+
 	var state *domain.TaskState
 	if stateValues := values["state"]; len(stateValues) > 0 {
 		if len(stateValues) > 1 {
@@ -2332,7 +2415,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "tag filter requires post results", Field: "tag"}
 	}
 
-	fingerprint := searchFingerprint(query, types, author, task, state, createdAfter, createdBefore, minStars, tags)
+	fingerprint := searchFingerprint(query, types, author, task, project, state, createdAfter, createdBefore, minStars, tags)
 	cursorValue := ""
 	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
 		if len(cursorValues) > 1 {
@@ -2357,12 +2440,31 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 		Types:         types,
 		Author:        author,
 		Task:          task,
+		Project:       project,
 		State:         state,
 		CreatedAfter:  createdAfter,
 		CreatedBefore: createdBefore,
 		MinStars:      minStars,
 		Tags:          tags,
 	}, nil
+}
+
+// parseOptionalProject reads the ADR 0020 D6 `project` filter. Absent means all
+// projects, never "the current project" — the server has no ambient project
+// (ADR 0020 I-7).
+func parseOptionalProject(values url.Values) (*uuid.UUID, error) {
+	raw := values["project"]
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 1 {
+		return nil, requestOptionError{Message: "project filter may appear only once", Field: "project"}
+	}
+	parsed, err := uuid.Parse(raw[0])
+	if err != nil {
+		return nil, requestOptionError{Message: "invalid project UUID", Field: "project"}
+	}
+	return &parsed, nil
 }
 
 func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
@@ -2380,7 +2482,7 @@ func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func searchFingerprint(query string, types []store.SearchItemType, author, task *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string) string {
+func searchFingerprint(query string, types []store.SearchItemType, author, task, project *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string) string {
 	typeStrings := make([]string, len(types))
 	for i, typ := range types {
 		typeStrings[i] = string(typ)
@@ -2398,6 +2500,7 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task 
 		CreatedBefore string   `json:"created_before,omitempty"`
 		MinStars      int      `json:"min_stars,omitempty"`
 		Tags          []string `json:"tags,omitempty"`
+		Project       string   `json:"project,omitempty"`
 	}{
 		Query:    query,
 		Types:    typeStrings,
@@ -2409,6 +2512,9 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task 
 	}
 	if task != nil {
 		payload.Task = task.String()
+	}
+	if project != nil {
+		payload.Project = project.String()
 	}
 	if state != nil {
 		payload.State = string(*state)

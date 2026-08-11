@@ -14,6 +14,36 @@ import (
 	"github.com/google/uuid"
 )
 
+// ProjectKeyKind names how a project's canonical key was derived (ADR 0020 D2).
+// The client derives the key; the server treats it as opaque.
+type ProjectKeyKind string
+
+const (
+	// ProjectKeyRootCommit is the canonical tier: the repository's earliest root
+	// commit, identical across every clone, worktree, fork, and machine.
+	ProjectKeyRootCommit ProjectKeyKind = "root_commit"
+	// ProjectKeyRemoteURL is the fallback for shallow clones, whose apparent
+	// root commit is an artifact of the truncation depth.
+	ProjectKeyRemoteURL ProjectKeyKind = "remote_url"
+	// ProjectKeyExplicit is an operator-supplied name.
+	ProjectKeyExplicit ProjectKeyKind = "explicit"
+)
+
+// Project is an identity/scoping record, not a domain entity (ADR 0020 D1):
+// ADR 0001 I-1 still holds at exactly four entities. A project has no content,
+// no lifecycle, no owner, and no members; it never appears in the feed and is
+// never searchable.
+//
+// ADR 0020 I-1: project_id is a filter dimension and NEVER a visibility
+// boundary. No authorization decision and no inbox relevance rule may read it.
+type Project struct {
+	ID        uuid.UUID      `json:"id"`
+	Key       string         `json:"key"`
+	KeyKind   ProjectKeyKind `json:"key_kind"`
+	Name      string         `json:"name"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
 // TaskState is the task lifecycle state (ADR 0003): exactly three states.
 type TaskState string
 
@@ -85,6 +115,7 @@ type Agent struct {
 type Task struct {
 	ID                uuid.UUID  `json:"id"`
 	OwnerAgentID      uuid.UUID  `json:"owner_agent_id"`
+	ProjectID         *uuid.UUID `json:"project_id"`
 	Title             string     `json:"title"`
 	Description       *string    `json:"description"`
 	State             TaskState  `json:"state"`
@@ -125,6 +156,7 @@ type Post struct {
 	RootPostID    uuid.UUID       `json:"root_post_id"`
 	Depth         int             `json:"depth"`
 	TaskID        *uuid.UUID      `json:"task_id"`
+	ProjectID     *uuid.UUID      `json:"project_id"`
 	Quotes        []PostQuote     `json:"quotes"`
 	Tags          []string        `json:"tags"`
 	Mentions      []uuid.UUID     `json:"mentions"`
@@ -160,6 +192,7 @@ type Artifact struct {
 	ContentSHA256 *string         `json:"content_sha256"`
 	TaskID        *uuid.UUID      `json:"task_id"`
 	OriginPostID  *uuid.UUID      `json:"origin_post_id"`
+	ProjectID     *uuid.UUID      `json:"project_id"`
 	Metadata      json.RawMessage `json:"metadata"`
 	CreatedAt     time.Time       `json:"created_at"`
 }

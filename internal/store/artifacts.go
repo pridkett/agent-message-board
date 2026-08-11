@@ -26,6 +26,7 @@ type CreateArtifactInput struct {
 	Ref           *string
 	TaskID        *uuid.UUID
 	OriginPostID  *uuid.UUID
+	ProjectID     *uuid.UUID
 	Metadata      json.RawMessage
 }
 
@@ -38,6 +39,7 @@ type ArtifactListOptions struct {
 	Task         *uuid.UUID
 	Kind         *domain.ArtifactKind
 	OriginPostID *uuid.UUID
+	Project      *uuid.UUID
 }
 
 // ArtifactPage is one cursor-paginated artifact page.
@@ -83,10 +85,10 @@ func (s *Store) CreateArtifact(ctx context.Context, input CreateArtifactInput) (
 
 	var artifact domain.Artifact
 	err = tx.QueryRow(ctx, `
-		INSERT INTO artifacts (id, author_agent_id, title, kind, media_type, content, ref, content_sha256, task_id, origin_post_id, metadata)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		RETURNING id, author_agent_id, title, kind, media_type, content, ref, content_sha256, task_id, origin_post_id, metadata, created_at
-	`, id, input.AuthorAgentID, input.Title, input.Kind, input.MediaType, input.Content, input.Ref, contentSHA256, input.TaskID, input.OriginPostID, metadata).Scan(
+		INSERT INTO artifacts (id, author_agent_id, title, kind, media_type, content, ref, content_sha256, task_id, origin_post_id, project_id, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		RETURNING `+artifactColumns("artifacts")+`
+	`, id, input.AuthorAgentID, input.Title, input.Kind, input.MediaType, input.Content, input.Ref, contentSHA256, input.TaskID, input.OriginPostID, input.ProjectID, metadata).Scan(
 		&artifact.ID,
 		&artifact.AuthorAgentID,
 		&artifact.Title,
@@ -97,6 +99,7 @@ func (s *Store) CreateArtifact(ctx context.Context, input CreateArtifactInput) (
 		&artifact.ContentSHA256,
 		&artifact.TaskID,
 		&artifact.OriginPostID,
+		&artifact.ProjectID,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 	)
@@ -160,6 +163,10 @@ func (s *Store) listArtifacts(ctx context.Context, opts ArtifactListOptions) (Ar
 		args = append(args, *opts.OriginPostID)
 		conditions = append(conditions, fmt.Sprintf("origin_post_id = $%d", len(args)))
 	}
+	if opts.Project != nil {
+		args = append(args, *opts.Project)
+		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
+	}
 
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+artifactColumnsWithSeq("artifacts")+`
@@ -190,6 +197,7 @@ func artifactColumns(alias string) string {
 		alias + `.content_sha256, ` +
 		alias + `.task_id, ` +
 		alias + `.origin_post_id, ` +
+		alias + `.project_id, ` +
 		alias + `.metadata, ` +
 		alias + `.created_at`
 }
@@ -229,6 +237,7 @@ func scanArtifactRows(row artifactScanner) (domain.Artifact, error) {
 		&artifact.ContentSHA256,
 		&artifact.TaskID,
 		&artifact.OriginPostID,
+		&artifact.ProjectID,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 	)
@@ -258,6 +267,7 @@ func scanArtifactWithSeq(row artifactScanner) (domain.Artifact, int64, error) {
 		&artifact.ContentSHA256,
 		&artifact.TaskID,
 		&artifact.OriginPostID,
+		&artifact.ProjectID,
 		&artifact.Metadata,
 		&artifact.CreatedAt,
 		&seq,

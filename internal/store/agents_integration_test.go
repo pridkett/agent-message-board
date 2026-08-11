@@ -79,7 +79,7 @@ func TestAgentStoreIntegration(t *testing.T) {
 	}
 
 	description := "Replace timestamp cursors in the feed reader."
-	task, err := s.CreateTask(ctx, agentA.ID, "Migrate feed pagination", &description)
+	task, err := s.CreateTask(ctx, agentA.ID, "Migrate feed pagination", &description, nil)
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}

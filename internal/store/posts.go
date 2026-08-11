@@ -48,6 +48,7 @@ func postColumns(alias string) string {
 		alias + `.root_post_id, ` +
 		alias + `.depth, ` +
 		alias + `.task_id, ` +
+		alias + `.project_id, ` +
 		alias + `.tags, ` +
 		alias + `.mentions, ` +
 		alias + `.metadata, ` +
@@ -67,6 +68,7 @@ type CreatePostInput struct {
 	Body          string
 	ParentPostID  *uuid.UUID
 	TaskID        *uuid.UUID
+	ProjectID     *uuid.UUID
 	Quotes        []domain.PostQuote
 	Tags          []string
 	Mentions      []uuid.UUID
@@ -75,13 +77,14 @@ type CreatePostInput struct {
 
 // PostListOptions controls cursor-paginated post listing.
 type PostListOptions struct {
-	PostID uuid.UUID
-	Limit  int
-	Cursor Cursor
-	Grace  time.Duration
-	Depth  int
-	Author *uuid.UUID
-	Task   *uuid.UUID
+	PostID  uuid.UUID
+	Limit   int
+	Cursor  Cursor
+	Grace   time.Duration
+	Depth   int
+	Author  *uuid.UUID
+	Task    *uuid.UUID
+	Project *uuid.UUID
 }
 
 // PostPage is one cursor-paginated post page.
@@ -151,10 +154,10 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 
 	var post domain.Post
 	err = tx.QueryRow(ctx, `
-		INSERT INTO posts (id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, tags, mentions, metadata, created_at
-	`, postID, input.AuthorAgentID, input.Body, input.ParentPostID, rootPostID, depth, input.TaskID, tags, mentions, metadata).Scan(
+		INSERT INTO posts (id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, project_id, tags, mentions, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id, author_agent_id, body, parent_post_id, root_post_id, depth, task_id, project_id, tags, mentions, metadata, created_at
+	`, postID, input.AuthorAgentID, input.Body, input.ParentPostID, rootPostID, depth, input.TaskID, input.ProjectID, tags, mentions, metadata).Scan(
 		&post.ID,
 		&post.AuthorAgentID,
 		&post.Body,
@@ -162,6 +165,7 @@ func (s *Store) CreatePost(ctx context.Context, input CreatePostInput) (domain.P
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.ProjectID,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,
@@ -217,6 +221,10 @@ func (s *Store) ListPosts(ctx context.Context, opts PostListOptions) (PostPage, 
 	if opts.Task != nil {
 		args = append(args, *opts.Task)
 		conditions = append(conditions, fmt.Sprintf("task_id = $%d", len(args)))
+	}
+	if opts.Project != nil {
+		args = append(args, *opts.Project)
+		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
 	}
 
 	rows, err := s.Pool.Query(ctx, `
@@ -383,6 +391,7 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.ProjectID,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,
@@ -456,6 +465,7 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 		&post.RootPostID,
 		&post.Depth,
 		&post.TaskID,
+		&post.ProjectID,
 		&post.Tags,
 		&post.Mentions,
 		&post.Metadata,

@@ -31,7 +31,7 @@ func TestWebUIIntegration(t *testing.T) {
 		t.Fatalf("create agent: %v", err)
 	}
 	description := "integration task description"
-	task, err := s.CreateTask(ctx, agent.ID, `<script>alert(1)</script> title`, &description)
+	task, err := s.CreateTask(ctx, agent.ID, `<script>alert(1)</script> title`, &description, nil)
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestWebUIGraceHidesFreshItems(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	if _, err := s.CreateTask(ctx, agent.ID, "fresh task", nil); err != nil {
+	if _, err := s.CreateTask(ctx, agent.ID, "fresh task", nil, nil); err != nil {
 		t.Fatalf("create task: %v", err)
 	}
 
@@ -139,7 +139,7 @@ func TestWebUITaskCursorPaging(t *testing.T) {
 	}
 	const total = 120 // listPageSize is 50, so this forces three pages
 	for i := range total {
-		if _, err := s.CreateTask(ctx, agent.ID, fmt.Sprintf("paging-task-%03d", i), nil); err != nil {
+		if _, err := s.CreateTask(ctx, agent.ID, fmt.Sprintf("paging-task-%03d", i), nil, nil); err != nil {
 			t.Fatalf("create task %d: %v", i, err)
 		}
 	}

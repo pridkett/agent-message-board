@@ -23,11 +23,12 @@ type TaskUpdate struct {
 
 // TaskListOptions controls cursor-paginated task listing.
 type TaskListOptions struct {
-	Limit  int
-	Cursor Cursor
-	States []domain.TaskState
-	Owner  *uuid.UUID
-	Grace  time.Duration
+	Limit   int
+	Cursor  Cursor
+	States  []domain.TaskState
+	Owner   *uuid.UUID
+	Project *uuid.UUID
+	Grace   time.Duration
 }
 
 // TaskPage is one cursor-paginated task page.
@@ -53,7 +54,7 @@ type TaskEventPage struct {
 }
 
 // CreateTask inserts a new active task owned by ownerAgentID.
-func (s *Store) CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error) {
+func (s *Store) CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title string, description *string, projectID *uuid.UUID) (domain.Task, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return domain.Task{}, fmt.Errorf("store: generate task id: %w", err)
@@ -61,12 +62,13 @@ func (s *Store) CreateTask(ctx context.Context, ownerAgentID uuid.UUID, title st
 
 	var task domain.Task
 	err = s.Pool.QueryRow(ctx, `
-		INSERT INTO tasks (id, owner_agent_id, title, description)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
-	`, id, ownerAgentID, title, description).Scan(
+		INSERT INTO tasks (id, owner_agent_id, title, description, project_id)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING `+taskColumns("tasks")+`
+	`, id, ownerAgentID, title, description, projectID).Scan(
 		&task.ID,
 		&task.OwnerAgentID,
+		&task.ProjectID,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -110,10 +112,11 @@ func (s *Store) UpdateTask(ctx context.Context, taskID, actorAgentID uuid.UUID, 
 			description = CASE WHEN $4 THEN $5 ELSE description END,
 			updated_at = now()
 		WHERE id = $1
-		RETURNING id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
+		RETURNING `+taskColumns("tasks")+`
 	`, taskID, titleSet, title, update.DescriptionSet, update.Description).Scan(
 		&task.ID,
 		&task.OwnerAgentID,
+		&task.ProjectID,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -174,10 +177,11 @@ func (s *Store) transitionTask(ctx context.Context, taskID, actorAgentID uuid.UU
 			UPDATE tasks
 			SET state = $2, completion_summary = $3, updated_at = now(), closed_at = now()
 			WHERE id = $1
-			RETURNING id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
+			RETURNING `+taskColumns("tasks")+`
 		`, taskID, target, detail).Scan(
 			&task.ID,
 			&task.OwnerAgentID,
+			&task.ProjectID,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -191,10 +195,11 @@ func (s *Store) transitionTask(ctx context.Context, taskID, actorAgentID uuid.UU
 			UPDATE tasks
 			SET state = $2, completion_summary = NULL, updated_at = now(), closed_at = NULL
 			WHERE id = $1
-			RETURNING id, owner_agent_id, title, description, state, completion_summary, created_at, updated_at, closed_at
+			RETURNING `+taskColumns("tasks")+`
 		`, taskID, target).Scan(
 			&task.ID,
 			&task.OwnerAgentID,
+			&task.ProjectID,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -248,6 +253,7 @@ func legalTransition(oldState, target domain.TaskState) bool {
 func taskColumns(alias string) string {
 	return alias + `.id, ` +
 		alias + `.owner_agent_id, ` +
+		alias + `.project_id, ` +
 		alias + `.title, ` +
 		alias + `.description, ` +
 		alias + `.state, ` +
@@ -273,6 +279,7 @@ func (s *Store) TaskByID(ctx context.Context, id uuid.UUID) (domain.Task, error)
 	`, id).Scan(
 		&task.ID,
 		&task.OwnerAgentID,
+		&task.ProjectID,
 		&task.Title,
 		&task.Description,
 		&task.State,
@@ -311,6 +318,10 @@ func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, 
 		args = append(args, *opts.Owner)
 		conditions = append(conditions, fmt.Sprintf("owner_agent_id = $%d", len(args)))
 	}
+	if opts.Project != nil {
+		args = append(args, *opts.Project)
+		conditions = append(conditions, fmt.Sprintf("project_id = $%d", len(args)))
+	}
 
 	rows, err := s.Pool.Query(ctx, `
 		SELECT `+taskColumnsWithSeq("tasks")+`
@@ -336,6 +347,7 @@ func (s *Store) ListTasks(ctx context.Context, opts TaskListOptions) (TaskPage, 
 		if err := rows.Scan(
 			&task.ID,
 			&task.OwnerAgentID,
+			&task.ProjectID,
 			&task.Title,
 			&task.Description,
 			&task.State,
@@ -458,6 +470,7 @@ func taskForUpdate(ctx context.Context, tx taskTx, taskID uuid.UUID) (domain.Tas
 	`, taskID).Scan(
 		&task.ID,
 		&task.OwnerAgentID,
+		&task.ProjectID,
 		&task.Title,
 		&task.Description,
 		&task.State,

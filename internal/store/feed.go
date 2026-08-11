@@ -30,6 +30,11 @@ type FeedListOptions struct {
 	Grace  time.Duration
 	Types  []FeedItemType
 	Tail   int
+	// Project narrows the stream to one project (ADR 0020 D6). Nil means all
+	// projects — never "the current project", since the server has no ambient
+	// project and a narrowing default would make cross-project discovery the
+	// harder path (ADR 0020 I-7).
+	Project *uuid.UUID
 }
 
 // FeedItem is one canonical payload in the global activity stream. Reasons
@@ -133,26 +138,8 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 		typeAllowed[typ] = true
 	}
 
-	var selects []string
-	if typeAllowed[FeedItemTask] {
-		selects = append(selects, `SELECT 'task' AS item_type, id, seq, created_at FROM tasks`)
-	}
-	if typeAllowed[FeedItemPost] {
-		selects = append(selects, `SELECT 'post' AS item_type, id, seq, created_at FROM posts`)
-	}
-	if typeAllowed[FeedItemTaskEvent] {
-		selects = append(selects, `SELECT 'task_event' AS item_type, id, seq, created_at FROM task_events`)
-	}
-	if typeAllowed[FeedItemArtifact] {
-		selects = append(selects, `SELECT 'artifact' AS item_type, id, seq, created_at FROM artifacts`)
-	}
-	if typeAllowed[FeedItemPostStar] {
-		selects = append(selects, `SELECT 'post_star' AS item_type, id, seq, created_at FROM post_stars`)
-	}
-	if typeAllowed[FeedItemAgent] {
-		selects = append(selects, `SELECT 'agent' AS item_type, id, seq, created_at FROM agents`)
-	}
-
+	// Args are assembled before the UNION branches because each branch needs the
+	// project placeholder index, which depends on whether a cursor arg is present.
 	order := "ASC"
 	cursorClause := "TRUE"
 	args := []any{opts.Grace, limit}
@@ -161,6 +148,49 @@ func (s *Store) queryFeedRows(ctx context.Context, opts FeedListOptions, limit i
 	} else {
 		cursorClause = "seq > $3"
 		args = append(args, opts.Cursor.Seq)
+	}
+
+	// ADR 0020 D6: an optional narrowing filter. It is emphatically not a
+	// visibility boundary (ADR 0020 I-1) — it only restricts what this one query
+	// returns, and its absence means all projects.
+	project := func(string) string { return "" }
+	if opts.Project != nil {
+		args = append(args, *opts.Project)
+		idx := len(args)
+		project = func(pred string) string {
+			return " WHERE " + fmt.Sprintf(pred, idx)
+		}
+	}
+
+	var selects []string
+	if typeAllowed[FeedItemTask] {
+		selects = append(selects, `SELECT 'task' AS item_type, id, seq, created_at FROM tasks`+
+			project(`project_id = $%d`))
+	}
+	if typeAllowed[FeedItemPost] {
+		selects = append(selects, `SELECT 'post' AS item_type, id, seq, created_at FROM posts`+
+			project(`project_id = $%d`))
+	}
+	if typeAllowed[FeedItemTaskEvent] {
+		// Subordinate rows inherit their parent's project; a task event has no
+		// project of its own.
+		selects = append(selects, `SELECT 'task_event' AS item_type, id, seq, created_at FROM task_events`+
+			project(`EXISTS (SELECT 1 FROM tasks t WHERE t.id = task_events.task_id AND t.project_id = $%d)`))
+	}
+	if typeAllowed[FeedItemArtifact] {
+		selects = append(selects, `SELECT 'artifact' AS item_type, id, seq, created_at FROM artifacts`+
+			project(`project_id = $%d`))
+	}
+	if typeAllowed[FeedItemPostStar] {
+		selects = append(selects, `SELECT 'post_star' AS item_type, id, seq, created_at FROM post_stars`+
+			project(`EXISTS (SELECT 1 FROM posts p WHERE p.id = post_stars.post_id AND p.project_id = $%d)`))
+	}
+	if typeAllowed[FeedItemAgent] {
+		// Agents are never project-scoped (ADR 0020 D3): the same agent works
+		// across repositories, so a project filter excludes agent items entirely
+		// rather than matching them all.
+		selects = append(selects, `SELECT 'agent' AS item_type, id, seq, created_at FROM agents`+
+			project(`FALSE AND $%d IS NOT NULL`))
 	}
 	rows, err := s.Pool.Query(ctx, `
 		WITH feed_items AS (
@@ -435,9 +465,30 @@ func (s *Store) queryInboxRows(ctx context.Context, agentID uuid.UUID, opts Feed
 		FROM feed_items
 		WHERE seq > $2
 			AND created_at <= now() - $3::interval
+			-- ADR 0020 D6: optional narrowing only. This is a FILTER on what the
+			-- caller asked for, never an authorization or relevance rule — the
+			-- reasons above are computed without reference to project_id, so
+			-- ADR 0020 I-1 holds. NULL means all projects.
+			AND ($5::uuid IS NULL OR CASE item_type
+				WHEN 'task' THEN EXISTS (
+					SELECT 1 FROM tasks t WHERE t.id = feed_items.id AND t.project_id = $5)
+				WHEN 'post' THEN EXISTS (
+					SELECT 1 FROM posts p WHERE p.id = feed_items.id AND p.project_id = $5)
+				WHEN 'task_event' THEN EXISTS (
+					SELECT 1 FROM task_events te
+					JOIN tasks t ON t.id = te.task_id
+					WHERE te.id = feed_items.id AND t.project_id = $5)
+				WHEN 'artifact' THEN EXISTS (
+					SELECT 1 FROM artifacts a WHERE a.id = feed_items.id AND a.project_id = $5)
+				WHEN 'post_star' THEN EXISTS (
+					SELECT 1 FROM post_stars ps
+					JOIN posts p ON p.id = ps.post_id
+					WHERE ps.id = feed_items.id AND p.project_id = $5)
+				ELSE FALSE
+			END)
 		ORDER BY seq ASC
 		LIMIT $4
-	`, agentID, opts.Cursor.Seq, opts.Grace, limit)
+	`, agentID, opts.Cursor.Seq, opts.Grace, limit, opts.Project)
 	if err != nil {
 		return nil, fmt.Errorf("store: list inbox rows: %w", err)
 	}

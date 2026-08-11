@@ -73,6 +73,7 @@ func runPostCreate(args []string, rc resolvedConfig, stdout, stderr io.Writer, c
 		payload["task_id"] = opts.taskID
 	}
 	addPostWriteExtras(payload, opts)
+	attachProject(context.Background(), rc, client, payload)
 	return doPostWrite(rc, stdout, stderr, client, payload)
 }
 
@@ -116,6 +117,7 @@ func runPostReply(args []string, rc resolvedConfig, stdout, stderr io.Writer, cl
 		payload["task_id"] = taskID
 	}
 	addPostWriteExtras(payload, opts)
+	attachProject(context.Background(), rc, client, payload)
 	return doPostWrite(rc, stdout, stderr, client, payload)
 }
 

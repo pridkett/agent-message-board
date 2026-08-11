@@ -33,6 +33,9 @@ type cliProfile struct {
 	AgentID   string `json:"agent_id"`
 	Token     string `json:"token"`
 	Name      string `json:"name,omitempty"`
+	// Project pins this profile to a project (ADR 0020 D2 tier 3). omitempty so
+	// existing config.json files round-trip byte-identically.
+	Project string `json:"project,omitempty"`
 }
 
 type cursorState struct {
@@ -48,6 +51,7 @@ type cursorSlot struct {
 type globals struct {
 	ServerURL string
 	Profile   string
+	Project   string
 	Config    string
 	JSON      bool
 	NoJSON    bool
@@ -136,6 +140,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runArtifact(remaining[1:], globals, stdout, stderr, env, client)
 	case "watch":
 		return runWatch(remaining[1:], globals, stdout, stderr, env, client)
+	case "project":
+		return runProject(remaining[1:], globals, stdout, stderr, env, client)
 	case "token":
 		return runToken(remaining[1:], globals, stdout, stderr, env, client)
 	case "agent":
@@ -150,6 +156,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 func parseGlobals(args []string, env map[string]string) (globals, []string, error) {
 	g := globals{
 		Profile: env["COORD_PROFILE"],
+		Project: env["COORD_PROJECT"],
 		Config:  env["COORD_CONFIG"],
 		Timeout: 30 * time.Second,
 		Retries: 3,
@@ -191,6 +198,12 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 				return g, nil, err
 			}
 			g.Profile = v
+		case "--project":
+			v, err := readValue()
+			if err != nil {
+				return g, nil, err
+			}
+			g.Project = v
 		case "--config":
 			v, err := readValue()
 			if err != nil {
@@ -235,7 +248,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 func isGlobalFlag(arg string) bool {
 	name, _, _ := strings.Cut(arg, "=")
 	switch name {
-	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color":
+	case "--server", "--profile", "--config", "--timeout", "--retries", "--json", "--no-json", "--quiet", "--no-color", "--project":
 		return true
 	default:
 		return false
@@ -552,6 +565,7 @@ func runTaskCreate(args []string, rc resolvedConfig, stdout, stderr io.Writer, c
 		return 2, err
 	}
 	payload := map[string]any{"title": title}
+	attachProject(context.Background(), rc, client, payload)
 	if body.set {
 		payload["description"] = body.value
 	}

@@ -41,6 +41,9 @@ type SearchListOptions struct {
 	// non-post types are excluded. With Tags set, Query may be empty: the
 	// result is the tag's posts newest-first.
 	Tags []string
+	// Project narrows results to one project (ADR 0020 D6). Nil means all
+	// projects; it never gates visibility (ADR 0020 I-1).
+	Project *uuid.UUID
 }
 
 // SearchItem is one canonical payload in a search result page.
@@ -139,6 +142,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		offset,
 		opts.MinStars,
 		tags,
+		opts.Project,
 	}
 
 	// Only posts have stars: a positive min_stars filter excludes every other
@@ -168,7 +172,8 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($3::uuid IS NULL OR posts.task_id = $3)
 				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR posts.created_at < $6)
-				AND ($9::int <= 0 OR `+starCountExpr("posts")+` >= $9)`)
+				AND ($9::int <= 0 OR `+starCountExpr("posts")+` >= $9)
+					AND ($11::uuid IS NULL OR posts.project_id = $11)`)
 	}
 	if typeAllowed[SearchItemTask] {
 		selects = append(selects, `
@@ -184,7 +189,8 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($3::uuid IS NULL OR tasks.id = $3)
 				AND ($4::text IS NULL OR tasks.state = $4)
 				AND ($5::timestamptz IS NULL OR tasks.created_at >= $5)
-				AND ($6::timestamptz IS NULL OR tasks.created_at < $6)`)
+				AND ($6::timestamptz IS NULL OR tasks.created_at < $6)
+					AND ($11::uuid IS NULL OR tasks.project_id = $11)`)
 	}
 	if typeAllowed[SearchItemArtifact] {
 		selects = append(selects, `
@@ -197,7 +203,8 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($2::uuid IS NULL OR artifacts.author_agent_id = $2)
 				AND ($3::uuid IS NULL OR artifacts.task_id = $3)
 				AND ($5::timestamptz IS NULL OR artifacts.created_at >= $5)
-				AND ($6::timestamptz IS NULL OR artifacts.created_at < $6)`)
+				AND ($6::timestamptz IS NULL OR artifacts.created_at < $6)
+					AND ($11::uuid IS NULL OR artifacts.project_id = $11)`)
 	}
 	if typeAllowed[SearchItemAgent] {
 		selects = append(selects, `
@@ -209,6 +216,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND agents.search_vector @@ query.tsq
 				AND ($2::uuid IS NULL OR agents.id = $2)
 				AND $3::uuid IS NULL
+					AND $11::uuid IS NULL
 				AND ($5::timestamptz IS NULL OR agents.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR agents.created_at < $6)`)
 	}
@@ -231,7 +239,8 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 		typed AS (
 			SELECT $2::uuid AS author, $3::uuid AS task, $4::text AS state,
 				$5::timestamptz AS created_after, $6::timestamptz AS created_before,
-				$9::int AS min_stars, $10::text[] AS tags
+				$9::int AS min_stars, $10::text[] AS tags,
+				$11::uuid AS project
 		),
 		search_items AS (
 			`+strings.Join(selects, "\nUNION ALL\n")+`

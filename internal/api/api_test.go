@@ -81,7 +81,7 @@ func (f *fakeAgentStore) RotateAgentTokenHash(_ context.Context, id uuid.UUID, t
 	return f.agent, nil
 }
 
-func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, title string, description *string) (domain.Task, error) {
+func (f *fakeAgentStore) CreateTask(_ context.Context, ownerAgentID uuid.UUID, title string, description *string, projectID *uuid.UUID) (domain.Task, error) {
 	f.task = domain.Task{
 		ID:           uuid.MustParse("0198f200-6c4d-7e5f-a061-2c3d4e5f6071"),
 		OwnerAgentID: ownerAgentID,

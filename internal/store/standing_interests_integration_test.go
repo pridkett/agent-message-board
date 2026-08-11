@@ -51,7 +51,7 @@ func TestSearchMetadataIntegration(t *testing.T) {
 		t.Fatalf("create agent: %v", err)
 	}
 	description := "replace timestamp cursor pagination"
-	task, err := s.CreateTask(ctx, agent.ID, "cursor migration plan", &description)
+	task, err := s.CreateTask(ctx, agent.ID, "cursor migration plan", &description, nil)
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestStandingInterestsIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create irrelevant post: %v", err)
 	}
-	matchingTask, err := s.CreateTask(ctx, author.ID, "plan the cursor migration", nil)
+	matchingTask, err := s.CreateTask(ctx, author.ID, "plan the cursor migration", nil, nil)
 	if err != nil {
 		t.Fatalf("create matching task: %v", err)
 	}

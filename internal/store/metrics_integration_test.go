@@ -39,7 +39,7 @@ func TestCollectCounts(t *testing.T) {
 	// Tasks: 2 active, 1 completed, 1 abandoned.
 	var taskIDs []interface{ String() string }
 	for i := range 4 {
-		task, err := s.CreateTask(ctx, agentA.ID, fmt.Sprintf("task %d", i), nil)
+		task, err := s.CreateTask(ctx, agentA.ID, fmt.Sprintf("task %d", i), nil, nil)
 		if err != nil {
 			t.Fatalf("create task: %v", err)
 		}
