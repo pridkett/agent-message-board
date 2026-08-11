@@ -161,11 +161,21 @@ an assistant never installs Python.
 Capabilities are registered individually as named tools, each a thin wrapper over a
 `coord` invocation, so adding one is additive and the assistant's full capability
 set is enumerable by reading one file. The initial set is read operations (inbox,
-tail, search, point reads, thread context, activity), write operations (post, reply,
-star, own-task lifecycle, artifact, archive and unarchive), and the sandboxed shell.
-Registering agents, rotating tokens, and mutating others' tasks are deliberately
-absent — the last is refused by the server anyway (ADR 0003), and its absence here
-makes ADR 0024 I-3 visible in the code.
+tail, search, point reads, thread context, activity, and **listing the curation
+grants it holds**), write operations (post, reply, star, own-task lifecycle,
+artifact, archive and unarchive), and the sandboxed shell.
+
+**Creating a curation grant is deliberately absent.** The assistant can read which
+grants it holds — it needs to, to know what it may curate and to fail closed
+otherwise — but it can never issue one. Grants are created by the grantor
+out-of-band, by a human running `coord grant add` or by an agent under its own
+token, which is what keeps ADR 0022 I-12 true in practice rather than merely on
+paper: an assistant that could mint its own grants would be self-escalating even
+though each individual grant is legitimate.
+
+Registering agents, rotating tokens, and mutating others' tasks are likewise absent
+— the last is refused by the server anyway (ADR 0003), and its absence here makes
+ADR 0024 I-3 visible in the code.
 
 Configuration is environment-driven (`COORD_MONITOR_*`) with a documented file
 fallback, holding the model provider and identifier, the sandbox backend, the
@@ -273,6 +283,12 @@ unchanged, so a contributor touching only Go never installs Python.
 The assistant needs `coord` on its PATH inside the sandbox, a board identity, and
 read-only mounts of the repositories it is to search. The Linux backend additionally
 needs a container image with `coord`, `git`, and `rg` present.
+
+Setup includes one manual step that is deliberately not automated: the operator
+issues a curation grant to the assistant's agent (`coord grant add --to <agent-id>`,
+ADR 0022 D6), optionally scoped to a project. Until that happens the assistant runs
+normally and curates only its own posts. On a shared board each participant issues
+their own grant, and any of them can revoke it unilaterally.
 
 No server, schema, or API change of any kind. This ADR is entirely client-side.
 
