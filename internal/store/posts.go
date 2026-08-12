@@ -33,6 +33,23 @@ func starCountExpr(alias string) string {
 	)`
 }
 
+// replyCountExpr returns the derived reply_count select expression for the
+// posts table aliased as alias (ADR 0023 D1): the number of DIRECT children,
+// never the descendant count. "Did anyone respond to this?" is answered by
+// direct children, and a subtree size would mean a recursive traversal on every
+// post read; callers wanting the subtree already have the tree endpoint.
+//
+// Derived at read time and never stored (I-1), so no post row changes when a
+// reply arrives and ADR 0002 D1's immutability stands. Bounded by the existing
+// posts(parent_post_id) index.
+func replyCountExpr(alias string) string {
+	return `(
+		SELECT count(*)
+		FROM posts reply
+		WHERE reply.parent_post_id = ` + alias + `.id
+	)`
+}
+
 // postColumns returns the SELECT list for a post, qualified by the given table
 // alias. Every post read path builds its projection from here, so a new stored
 // or derived column is added in one place rather than in each query.
@@ -54,6 +71,7 @@ func postColumns(alias string) string {
 		alias + `.mentions, ` +
 		alias + `.metadata, ` +
 		starCountExpr(alias) + `, ` +
+		replyCountExpr(alias) + `, ` +
 		alias + `.created_at`
 }
 
@@ -411,6 +429,7 @@ func scanPostRows(row postScanner) (domain.Post, error) {
 		&post.Mentions,
 		&post.Metadata,
 		&post.StarCount,
+		&post.ReplyCount,
 		&post.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -486,6 +505,7 @@ func scanPostWithSeq(row postScanner) (domain.Post, int64, error) {
 		&post.Mentions,
 		&post.Metadata,
 		&post.StarCount,
+		&post.ReplyCount,
 		&post.CreatedAt,
 		&seq,
 	)

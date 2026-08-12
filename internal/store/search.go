@@ -48,6 +48,10 @@ type SearchListOptions struct {
 	// default (ADR 0022 D3): search is an offset-paginated query, already outside
 	// the ADR 0005 I-2 stream guarantee, so filtering it is safe.
 	IncludeArchived bool
+	// Unanswered restricts results to posts with no direct replies (ADR 0023 D2);
+	// non-post types are excluded, exactly as MinStars behaves. It filters and
+	// never reweights — ADR 0007 D3's ranking stands (I-3).
+	Unanswered bool
 }
 
 // SearchItem is one canonical payload in a search result page.
@@ -158,6 +162,11 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 	if len(opts.Tags) > 0 {
 		typeAllowed = map[SearchItemType]bool{SearchItemPost: typeAllowed[SearchItemPost]}
 	}
+	// Only posts have replies (ADR 0023 D2), the same documented consequence
+	// min_stars carries.
+	if opts.Unanswered {
+		typeAllowed = map[SearchItemType]bool{SearchItemPost: typeAllowed[SearchItemPost]}
+	}
 
 	var selects []string
 	archived := func(pred string) string {
@@ -165,6 +174,13 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 			return ""
 		}
 		return "\n\t\t\t\t\tAND " + pred
+	}
+	// Composed in Go rather than as a bound parameter, like the archived
+	// predicate above: an unreferenced parameter would need its own entry in the
+	// `typed` CTE below, and this clause has no client-supplied content at all.
+	unanswered := ""
+	if opts.Unanswered {
+		unanswered = "\n\t\t\t\t\tAND " + replyCountExpr("posts") + " = 0"
 	}
 
 	if typeAllowed[SearchItemPost] {
@@ -184,7 +200,7 @@ func (s *Store) querySearchRows(ctx context.Context, opts SearchListOptions, lim
 				AND ($5::timestamptz IS NULL OR posts.created_at >= $5)
 				AND ($6::timestamptz IS NULL OR posts.created_at < $6)
 				AND ($9::int <= 0 OR `+starCountExpr("posts")+` >= $9)
-					AND ($11::uuid IS NULL OR posts.project_id = $11)`+archived(notArchivedExpr("post", "posts.id")))
+					AND ($11::uuid IS NULL OR posts.project_id = $11)`+archived(notArchivedExpr("post", "posts.id"))+unanswered)
 	}
 	if typeAllowed[SearchItemTask] {
 		selects = append(selects, `

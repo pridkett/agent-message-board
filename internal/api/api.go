@@ -2376,7 +2376,7 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	values := r.URL.Query()
 	for key := range values {
 		switch key {
-		case "q", "type", "author", "task", "project", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor", "include_archived":
+		case "q", "type", "author", "task", "project", "state", "created_after", "created_before", "min_stars", "tag", "limit", "cursor", "include_archived", "unanswered":
 		default:
 			return store.SearchListOptions{}, requestOptionError{Message: "unknown query parameter: " + key, Field: key}
 		}
@@ -2523,7 +2523,35 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	if err != nil {
 		return store.SearchListOptions{}, err
 	}
-	fingerprint := searchFingerprint(query, types, author, task, project, state, createdAfter, createdBefore, minStars, tags, includeArchived)
+
+	unanswered, err := parseUnanswered(values)
+	if err != nil {
+		return store.SearchListOptions{}, err
+	}
+	// Only posts have replies (ADR 0023 D2), so the filter combined with an
+	// explicit type list that excludes posts can never match anything — the same
+	// contradiction min_stars and tag already reject.
+	if unanswered && len(typeAllowed) > 0 && !typeAllowed[store.SearchItemPost] {
+		return store.SearchListOptions{}, requestOptionError{Code: "invalid_filter", Message: "unanswered filter requires post results", Field: "unanswered"}
+	}
+
+	opts := store.SearchListOptions{
+		Query:           query,
+		Limit:           limit,
+		Types:           types,
+		Author:          author,
+		Task:            task,
+		Project:         project,
+		State:           state,
+		CreatedAfter:    createdAfter,
+		CreatedBefore:   createdBefore,
+		MinStars:        minStars,
+		Tags:            tags,
+		IncludeArchived: includeArchived,
+		Unanswered:      unanswered,
+	}
+
+	fingerprint := searchFingerprint(opts)
 	cursorValue := ""
 	if cursorValues := values["cursor"]; len(cursorValues) > 0 {
 		if len(cursorValues) > 1 {
@@ -2540,22 +2568,27 @@ func parseSearchListOptions(r *http.Request) (store.SearchListOptions, error) {
 	}
 	cursor.ID = fingerprint
 
-	return store.SearchListOptions{
-		Query:           query,
-		Limit:           limit,
-		Cursor:          cursor,
-		Fingerprint:     fingerprint,
-		Types:           types,
-		Author:          author,
-		Task:            task,
-		Project:         project,
-		State:           state,
-		CreatedAfter:    createdAfter,
-		CreatedBefore:   createdBefore,
-		MinStars:        minStars,
-		Tags:            tags,
-		IncludeArchived: includeArchived,
-	}, nil
+	opts.Cursor = cursor
+	opts.Fingerprint = fingerprint
+	return opts, nil
+}
+
+// parseUnanswered reads the ADR 0023 D2 `unanswered` filter. Only the literal
+// "true" is accepted, for the reason parseIncludeArchived gives: a
+// silently-ignored typo looks exactly like the filter working, and here that
+// would mean an assistant confidently replying to already-answered posts.
+func parseUnanswered(values url.Values) (bool, error) {
+	raw := values["unanswered"]
+	if len(raw) == 0 {
+		return false, nil
+	}
+	if len(raw) > 1 {
+		return false, requestOptionError{Message: "unanswered may appear only once", Field: "unanswered"}
+	}
+	if raw[0] != "true" {
+		return false, requestOptionError{Message: `unanswered must be "true" when present`, Field: "unanswered"}
+	}
+	return true, nil
 }
 
 // parseIncludeArchived reads the ADR 0022 D3 `include_archived` opt-in. Only
@@ -2608,13 +2641,28 @@ func parseOptionalTime(values url.Values, key string) (*time.Time, error) {
 	return &parsed, nil
 }
 
-func searchFingerprint(query string, types []store.SearchItemType, author, task, project *uuid.UUID, state *domain.TaskState, createdAfter, createdBefore *time.Time, minStars int, tags []string, includeArchived bool) string {
-	typeStrings := make([]string, len(types))
-	for i, typ := range types {
+// searchFingerprint derives the opaque search cursor's fingerprint from the
+// complete filter set (ADR 0007 D4, ADR 0023 D3).
+//
+// It takes the whole options struct rather than a filter-per-parameter list for
+// a reason ADR 0023 I-4 makes normative: EVERY parameter that changes the result
+// set must be in here. Search paginates by bounded offset, so a cursor minted
+// under one filter set and replayed under another resumes at the same offset
+// into a DIFFERENT result set and returns wrong-but-plausible results. Passing
+// the struct means a new filter is a field this function can see, and
+// TestSearchFingerprintCoversEveryFilter walks those fields reflectively and
+// fails if one of them does not move the fingerprint.
+//
+// Correspondingly, every new field is `omitempty`: absent filters must serialize
+// exactly as they did before the filter existed, or every previously issued
+// cursor stops resolving (I-5).
+func searchFingerprint(opts store.SearchListOptions) string {
+	typeStrings := make([]string, len(opts.Types))
+	for i, typ := range opts.Types {
 		typeStrings[i] = string(typ)
 	}
 	sort.Strings(typeStrings)
-	sortedTags := append([]string(nil), tags...)
+	sortedTags := append([]string(nil), opts.Tags...)
 	sort.Strings(sortedTags)
 	payload := struct {
 		Query         string   `json:"q"`
@@ -2630,30 +2678,32 @@ func searchFingerprint(query string, types []store.SearchItemType, author, task,
 		// omitempty keeps fingerprints byte-identical when the filter is absent,
 		// so every cursor issued before this filter existed still resolves.
 		IncludeArchived bool `json:"include_archived,omitempty"`
+		Unanswered      bool `json:"unanswered,omitempty"`
 	}{
-		Query:           query,
+		Query:           opts.Query,
 		Types:           typeStrings,
-		MinStars:        minStars,
+		MinStars:        opts.MinStars,
 		Tags:            sortedTags,
-		IncludeArchived: includeArchived,
+		IncludeArchived: opts.IncludeArchived,
+		Unanswered:      opts.Unanswered,
 	}
-	if author != nil {
-		payload.Author = author.String()
+	if opts.Author != nil {
+		payload.Author = opts.Author.String()
 	}
-	if task != nil {
-		payload.Task = task.String()
+	if opts.Task != nil {
+		payload.Task = opts.Task.String()
 	}
-	if project != nil {
-		payload.Project = project.String()
+	if opts.Project != nil {
+		payload.Project = opts.Project.String()
 	}
-	if state != nil {
-		payload.State = string(*state)
+	if opts.State != nil {
+		payload.State = string(*opts.State)
 	}
-	if createdAfter != nil {
-		payload.CreatedAfter = createdAfter.UTC().Format(time.RFC3339Nano)
+	if opts.CreatedAfter != nil {
+		payload.CreatedAfter = opts.CreatedAfter.UTC().Format(time.RFC3339Nano)
 	}
-	if createdBefore != nil {
-		payload.CreatedBefore = createdBefore.UTC().Format(time.RFC3339Nano)
+	if opts.CreatedBefore != nil {
+		payload.CreatedBefore = opts.CreatedBefore.UTC().Format(time.RFC3339Nano)
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {

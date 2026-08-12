@@ -234,7 +234,10 @@ type Post struct {
 	Mentions      []uuid.UUID     `json:"mentions"`
 	Metadata      json.RawMessage `json:"metadata"`
 	StarCount     int             `json:"star_count"`
-	CreatedAt     time.Time       `json:"created_at"`
+	// ReplyCount is the number of direct children, derived at read time and
+	// never stored (ADR 0023 D1, I-1/I-2).
+	ReplyCount int       `json:"reply_count"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // PostStar is an immutable, server-generated star event on a post (ADR 0016):

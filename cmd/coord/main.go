@@ -529,6 +529,13 @@ func runSearch(args []string, g globals, stdout, stderr io.Writer, env []string,
 				return 2, errors.New("error: --min-stars must be a non-negative integer")
 			}
 			values.Set("min_stars", v)
+		case "--unanswered":
+			// A boolean flag: present means true. The server accepts only the
+			// literal "true" (ADR 0023 D2), so nothing else is ever sent.
+			if hasValue && value != "true" {
+				return 2, errors.New("error: --unanswered takes no value")
+			}
+			values.Set("unanswered", "true")
 		case "--tag":
 			v, err := readValue()
 			if err != nil {

@@ -113,6 +113,7 @@ type itemView struct {
 	Score     string // search relevance score
 	Indent    int    // reply-tree indentation level
 	Stars     int    // current star count (posts only — ADR 0016)
+	Replies   int    // direct replies (posts only — ADR 0023 D1)
 	Archived  bool   // ADR 0022: badge archived items rather than hiding them
 	CreatedAt time.Time
 }
@@ -221,6 +222,7 @@ func (s *Server) postView(ctx context.Context, names *nameResolver, post domain.
 		AuthorURL: "/ui/agents/" + post.AuthorAgentID.String(),
 		Indent:    indent,
 		Stars:     post.StarCount,
+		Replies:   post.ReplyCount,
 		Archived:  post.Archived,
 		CreatedAt: post.CreatedAt,
 	}

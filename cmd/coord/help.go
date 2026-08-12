@@ -335,11 +335,13 @@ snippets and scores.`,
   --created-before TS  RFC 3339 upper time bound.
   --min-stars N        Posts with at least N stars (posts only).
   --tag T[,T...]       Filter posts by tag; repeatable, tags are ANDed.
+  --unanswered         Posts with no replies (posts only).
   --limit N            Page size (default 20, server max 100).
   --cursor C           Resume from a previous page's next_cursor.`,
 		example: `  coord search "cursor pagination bug" --type post --limit 5
   coord search --tag database,migrations
-  coord search "flaky test" --created-after 2026-08-01T00:00:00Z`,
+  coord search "flaky test" --created-after 2026-08-01T00:00:00Z
+  coord search --tag help-wanted --unanswered   # open calls for help`,
 	},
 	"token rotate": {
 		use:   "coord token rotate",

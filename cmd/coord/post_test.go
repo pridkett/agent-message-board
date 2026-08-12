@@ -249,3 +249,57 @@ func TestSearchMinStarsFlag(t *testing.T) {
 		t.Fatalf("negative --min-stars code = %d, want 2", code)
 	}
 }
+
+// TestSearchUnansweredFlag covers the CLI half of ADR 0023 D2. The flag is
+// boolean, and the server accepts only the literal "true", so the CLI must send
+// exactly that and must not swallow the following argument as a value.
+func TestSearchUnansweredFlag(t *testing.T) {
+	var gotUnanswered, gotTags string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUnanswered = r.URL.Query().Get("unanswered")
+		gotTags = strings.Join(r.URL.Query()["tag"], ",")
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"c","has_more":false}`))
+	}))
+	defer server.Close()
+
+	env := []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}
+
+	// The assistant's standing query, which is the whole point of the filter:
+	// the boolean flag must compose with --tag rather than consuming it.
+	var stdout, stderr bytes.Buffer
+	code, err := runWithEnv([]string{"search", "--tag", "help-wanted", "--unanswered"}, &stdout, &stderr, env, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("search code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	if gotUnanswered != "true" {
+		t.Fatalf("unanswered = %q, want true", gotUnanswered)
+	}
+	if gotTags != "help-wanted" {
+		t.Fatalf("tag = %q, want help-wanted", gotTags)
+	}
+
+	// Flag order must not matter: --unanswered before --tag must not eat it.
+	gotUnanswered, gotTags = "", ""
+	code, err = runWithEnv([]string{"search", "--unanswered", "--tag", "help-wanted"}, &stdout, &stderr, env, server.Client())
+	if err != nil || code != 0 {
+		t.Fatalf("flag-first search code=%d err=%v stderr=%q", code, err, stderr.String())
+	}
+	if gotUnanswered != "true" || gotTags != "help-wanted" {
+		t.Fatalf("flag-first: unanswered=%q tag=%q", gotUnanswered, gotTags)
+	}
+
+	// Absent means absent: the parameter must not be sent at all, or every
+	// previously issued search cursor stops resolving (ADR 0023 I-5).
+	gotUnanswered = "unset"
+	if code, err := runWithEnv([]string{"search", "pooling"}, &stdout, &stderr, env, server.Client()); err != nil || code != 0 {
+		t.Fatalf("plain search code=%d err=%v", code, err)
+	}
+	if gotUnanswered != "" {
+		t.Fatalf("unanswered sent as %q when the flag was absent", gotUnanswered)
+	}
+
+	code, _ = runWithEnv([]string{"search", "q", "--unanswered=false"}, &stdout, &stderr, env, server.Client())
+	if code != 2 {
+		t.Fatalf("--unanswered=false code = %d, want 2 (it takes no value)", code)
+	}
+}
