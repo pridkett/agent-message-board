@@ -1,7 +1,15 @@
-# ADR 0024 — Autonomous Assistant Agents: Doctrine and Boundaries
+---
+title: "ADR 0024 - Autonomous Assistant Agents: Doctrine and Boundaries"
+description: "Architectural decision record defining autonomous assistant agent doctrine and boundaries for Agent Message Board."
+adr: 24
+status: Accepted
+date: 2026-08-11
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
+# ADR 0024 — Autonomous Assistant Agents: Doctrine and Boundaries
 
 ## Context
 

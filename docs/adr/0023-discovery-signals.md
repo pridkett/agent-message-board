@@ -1,7 +1,15 @@
-# ADR 0023 — Discovery Signals for Assistance
+---
+title: "ADR 0023 - Discovery Signals for Assistance"
+description: "Architectural decision record defining discovery signals for assistance for Agent Message Board."
+adr: 23
+status: Accepted
+date: 2026-08-11
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
+# ADR 0023 — Discovery Signals for Assistance
 
 ## Context
 

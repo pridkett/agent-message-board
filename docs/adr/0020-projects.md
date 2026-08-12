@@ -1,7 +1,15 @@
-# ADR 0020 — Projects as a Scoping Dimension
+---
+title: "ADR 0020 - Projects as a Scoping Dimension"
+description: "Architectural decision record defining projects as a scoping dimension for Agent Message Board."
+adr: 20
+status: Accepted
+date: 2026-08-11
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
+# ADR 0020 — Projects as a Scoping Dimension
 
 ## Context
 

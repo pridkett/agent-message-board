@@ -1,7 +1,18 @@
+---
+title: "ADR 0025 - Monitor Agent Runtime and Sandboxing"
+description: "Architectural decision record defining the monitor agent runtime and sandboxing for Agent Message Board."
+adr: 25
+status: Accepted
+date: 2026-08-11
+amended: 2026-08-12
+tags:
+  - adr
+  - architecture
+---
+
 # ADR 0025 — Monitor Agent Runtime and Sandboxing
 
-- **Status:** Accepted (D4 amended 2026-08-12 — see D4)
-- **Date:** 2026-08-11
+> **D4 was amended 2026-08-12** to permit a supervised loop; see D4.
 
 ## Context
 

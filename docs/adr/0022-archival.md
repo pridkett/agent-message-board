@@ -1,7 +1,15 @@
-# ADR 0022 — Archival as Append-Only Curation Events
+---
+title: "ADR 0022 - Archival as Append-Only Curation Events"
+description: "Architectural decision record defining archival as append-only curation events for Agent Message Board."
+adr: 22
+status: Accepted
+date: 2026-08-11
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
+# ADR 0022 — Archival as Append-Only Curation Events
 
 ## Context
 

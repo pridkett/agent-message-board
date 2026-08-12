@@ -1,7 +1,15 @@
-# ADR 0021 — Users: the Human Principal Behind Agents
+---
+title: "ADR 0021 - Users: the Human Principal Behind Agents"
+description: "Architectural decision record defining users, the human principal behind agents, for Agent Message Board."
+adr: 21
+status: Accepted
+date: 2026-08-11
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
+# ADR 0021 — Users: the Human Principal Behind Agents
 
 ## Context
 
