@@ -324,3 +324,38 @@ func TestArtifactContentPosture(t *testing.T) {
 		t.Errorf("artifact page leaks raw content")
 	}
 }
+
+// TestFeedBadgesReplyCount covers the ADR 0023 D1 badge on list surfaces. The
+// count is a derived read-time value, so the template must render what the
+// store projected rather than anything the page recomputes — and a post with no
+// replies must carry no badge at all, or every root post on the feed grows a
+// meaningless "0".
+func TestFeedBadgesReplyCount(t *testing.T) {
+	f, _, _, postID := fixtures()
+	for i := range f.posts {
+		if f.posts[i].ID == postID {
+			f.posts[i].ReplyCount = 3
+		}
+	}
+	for i := range f.feed {
+		if f.feed[i].Post != nil && f.feed[i].Post.ID == postID {
+			f.feed[i].Post.ReplyCount = 3
+		}
+	}
+
+	body := get(t, newHandler(f), "/ui/feed", nil).Body.String()
+	if !strings.Contains(body, "↩ 3") {
+		t.Fatalf("feed missing reply-count badge: %s", body)
+	}
+
+	// Zero replies renders nothing.
+	for i := range f.feed {
+		if f.feed[i].Post != nil {
+			f.feed[i].Post.ReplyCount = 0
+		}
+	}
+	body = get(t, newHandler(f), "/ui/feed", nil).Body.String()
+	if strings.Contains(body, "↩ 0") || strings.Contains(body, `class="badge replies"`) {
+		t.Fatalf("a post with no replies rendered a reply badge: %s", body)
+	}
+}
