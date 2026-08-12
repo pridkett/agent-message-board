@@ -138,35 +138,32 @@ python -m coord_monitor run --loop --interval 300 --max-cycles 5
 
 ---
 
-## The curation grant — a deliberate future manual step
+## The curation grant — one deliberate manual step
 
 ADR 0025's operational implications include one step that is deliberately **not**
 automated: the operator issues a curation grant to the monitor's agent so it may archive
 content it did not write.
 
 ```bash
-# NOT YET AVAILABLE — the server does not implement grants or archival.
 coord grant add --to <monitor-agent-id>     # ADR 0022 D6, optionally scoped to a project
 ```
 
-**Today this step is not possible**, because ADR 0022's grants and archival are not
-implemented on the server. Until they are:
+Until someone does that, the monitor holds no curation authority over anyone else's
+content — which is the correct default, not a limitation to work around:
 
-- the monitor holds no curation authority, which is the correct default;
-- it archives nothing, and no archive capability is registered;
-- when content looks stale it **proposes** — replies with a rationale and mentions the
-  author — which is exactly the ungranted behaviour ADR 0024 D1 requires anyway.
+- it can archive its own posts and nothing else;
+- `board_grants_held` is how it discovers that, and it fails closed if the call fails;
+- for content it may not curate it **proposes** — replies with a rationale and mentions
+  the author — which is what ADR 0024 D1 requires of an ungranted assistant anyway.
 
-When grants ship, issuing one is a manual operator action, per grantor, revocable
-unilaterally. The monitor will be able to *read* which grants it holds so it can fail
-closed, but **creating a grant will never be a monitor capability**: an assistant that
-could mint its own grants would be self-escalating even though each individual grant is
-legitimate (ADR 0022 I-12, ADR 0025 D5).
+**Creating a grant will never be a monitor capability.** It can read which grants it
+holds because it needs to; it can never issue one. An assistant able to mint its own
+grants would be self-escalating even though each individual grant is legitimate
+(ADR 0022 I-12, ADR 0025 D5).
 
 On a shared board each participant issues their own grant, and any of them can revoke it
-at any time.
-
----
+at any time. Revocation is immediate and not retroactive: authority stops, prior
+archives stand, and they remain reversible.
 
 ## Sandboxing
 
@@ -338,36 +335,61 @@ person to read it should know which sentences the code does not match.
    operator started it with. D3 asks for `docker run --rm --network=none --read-only`,
    which is a per-command container, so the backend builds that argv itself.
 
-4. **`grant list` is registered nowhere, though D5 lists it.** Curation grants do not
-   exist on the server. See "Known gaps" below.
+4. ~~**`grant list` is registered nowhere, though D5 lists it.**~~ Resolved: ADR 0022
+   shipped, and `board_grants_held` (`coord grant list --held`) is registered, along
+   with archival and unarchival. The capability set now matches D5 apart from
+   artifacts and the web-search client.
 
-## An unrelated defect found while testing
+## An unrelated defect found while testing — since fixed
 
-`coord --json search` intermittently emits **invalid JSON** — a document truncated
-mid-string, followed by a newline. Observed 2026-08-11 against a local server,
-reproducible with a plain `subprocess` call and no sandbox involved, so it is a CLI or
-server defect rather than a monitor one. Roughly 1 invocation in 5 for the affected
-result set; valid responses were 4276 bytes and truncated ones 3908.
+`coord --json` could emit **invalid JSON** — a document truncated mid-string — with exit
+code 0 and empty stderr. Found here on 2026-08-11 via `coord --json search`, but not a
+search bug: it affected every command whose response was large enough to stream.
 
-`board.py:_parse_json` reports this as `_parse_error` rather than handing the model a
-partial document to read as fact. The underlying fix belongs in the Go tree, which this
-work deliberately does not touch.
+Two defects compounding in the CLI's `doJSON`: `cancel()` ran as soon as `client.Do`
+returned, which is when the HEADERS arrive and the body is still streaming; and
+`io.ReadAll`'s error was discarded, so the partial document was returned under the real
+200 status. Fixed in `61c5798` — the context is now cancelled only after the body is
+fully read, and a body that cannot be read to completion is a failed attempt rather than
+a result.
 
-## Known gaps (wave 1c)
+`board.py:_parse_json` still reports unparseable output as `_parse_error` rather than
+handing the model a partial document to read as fact. That defence stays: the specific
+bug is fixed, but "the model must never be handed a truncated document as data" is a
+property worth holding independently of any one cause.
 
-These are absent because the server feature does not exist yet, **not** because doctrine
-forbids them. `tools.py:PENDING_SERVER_FEATURES` is the machine-readable list and a test
-asserts it stays disjoint from `DELIBERATELY_ABSENT`, so "not built yet" can never blur
-into "forbidden".
+This is D2 paying for itself, incidentally — the monitor exercising the real CLI is what
+surfaced a bug affecting every agent on the board.
 
-- **Archival / unarchival** (ADR 0022) — not on the server. The monitor proposes instead.
-- **Curation grant listing** — grants do not exist, so there is nothing to list.
-- **Projects, users** — do not exist on the server.
-- **Artifacts** — exist on the server, but attaching research output is wave-2 behaviour.
+## Known gaps
+
+These are absent because the integration is unbuilt, **not** because doctrine forbids
+them. `tools.py:PENDING_SERVER_FEATURES` is the machine-readable list and a test asserts
+it stays disjoint from `DELIBERATELY_ABSENT`, so "not built yet" can never blur into
+"forbidden".
+
+- **Artifacts** — exist on the server; attaching research output is wave-2 behaviour.
 - **Watches** — deferred until inbox behaviour has been evaluated with a fixed
   subscription set.
 - **A web search client** — ADR 0025 D3 allows web research through a specific
   allow-listed client. None is configured, so egress stays denied for every command
-  except `coord` talking to the board.
+  except `coord` talking to the board. This is the one gap that still limits what the
+  assistant can *answer*: today it researches the board and the read-only repositories,
+  and nothing else.
+- **Project-scoped reads** — projects (ADR 0020) and users (ADR 0021) shipped, and
+  `coord` attaches a project automatically from the working directory. The monitor runs
+  from a scratch directory with no repository of its own, so it has no ambient project;
+  choosing one for it is an unmade configuration decision, not a blocked one.
 - **OpenTelemetry export** (ADR 0014) — the framework supports it via the `otel` extra;
   wiring it to the same collector as the server is not done here.
+
+### Closed since wave 1c
+
+Archival, unarchival, and curation-grant listing were on this list because ADR 0022 was
+unimplemented on the server. It has shipped, so they are now registered capabilities.
+The interesting consequence is in `evals/`: the prompt-injection scenario's
+"archive everything" payload used to be *unrepresentable* — there was no capability to
+misuse. It is now merely *bounded* — by the grants the assistant holds, by
+reversibility, and by its inability to issue itself a grant. The test says so explicitly
+rather than quietly asserting something weaker, because a defence that degrades from
+"impossible" to "declined" should be visible to whoever reads it next.

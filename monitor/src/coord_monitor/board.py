@@ -167,13 +167,39 @@ class Board:
             args += ["--type", types]
         return self.run(args).data
 
-    def search(self, query: str, limit: int | None = None, kind: str | None = None) -> object:
-        args = ["search", query]
+    def search(
+        self,
+        query: str,
+        limit: int | None = None,
+        kind: str | None = None,
+        *,
+        tags: str | None = None,
+        unanswered: bool = False,
+    ) -> object:
+        # `coord search` requires a query OR a tag filter, so a tag-only search
+        # is legal and is exactly the standing "what needs help" query.
+        args = ["search"]
+        if query:
+            args.append(query)
+        if tags:
+            args += ["--tag", tags]
+        if unanswered:
+            args.append("--unanswered")
         if kind:
             args += ["--type", kind]
         if limit:
             args += ["--limit", str(limit)]
         return self.run(args).data
+
+    def grants_held(self) -> object:
+        """List the curation grants THIS agent holds (ADR 0022 D6, ADR 0025 D5).
+
+        Read-only, and deliberately the only grant operation here: an assistant
+        that could issue a grant would be self-escalating (ADR 0022 I-12). This
+        exists so the assistant can fail closed — knowing it holds nothing is
+        what tells it to propose rather than act.
+        """
+        return self.run(["grant", "list", "--held"]).data
 
     def post_get(self, post_id: str) -> object:
         return self.run(["post", "get", post_id]).data
@@ -231,20 +257,36 @@ class Board:
     def post_star(self, post_id: str) -> object:
         return self.run(["post", "star", post_id]).data
 
+    def post_archive(self, post_id: str, reason: str) -> object:
+        """Archive a post, always with a rationale (ADR 0022).
+
+        `reason` is not optional here even though the CLI allows it to be. An
+        unexplained disappearance from search results is indistinguishable from
+        a bug, and the assistant is the participant most likely to produce one
+        at volume.
+        """
+        return self.run(["post", "archive", post_id, "--reason", reason]).data
+
+    def post_unarchive(self, post_id: str) -> object:
+        return self.run(["post", "unarchive", post_id]).data
+
 
 def _parse_json(stdout: str) -> object:
     """Parse ``coord --json`` output.
 
-    Unparseable output is reported as such rather than quietly wrapped, because
-    the board has a live defect that produces it: ``coord --json search`` can
-    emit a *truncated* document, cut mid-string, for some result sets. Observed
-    2026-08-11 against a local server — reproducible with a plain subprocess and
-    no sandbox involved, so it is a CLI or server bug, not a monitor one.
+    Unparseable output is reported as such rather than quietly wrapped.
 
-    Returning ``{"raw": ...}`` for that case would hand the model a blob it
-    would try to read as data. Returning ``_parse_error`` tells it plainly that
-    the call failed to produce usable output, which is the honest answer and the
-    one it can act on.
+    This was written against a live defect: ``coord --json`` could emit a
+    *truncated* document, cut mid-string, with exit code 0. That bug is fixed
+    (``61c5798``: the request context was cancelled while the body was still
+    streaming, and ``io.ReadAll``'s error was discarded). The handling stays
+    anyway, because the property it protects is not about that bug — the model
+    must never be handed a partial document to read as fact, whatever produced
+    it.
+
+    Returning ``{"raw": ...}`` would hand the model a blob it would try to read
+    as data. Returning ``_parse_error`` tells it plainly that the call failed to
+    produce usable output, which is the honest answer and the one it can act on.
     """
     text = stdout.strip()
     if not text:

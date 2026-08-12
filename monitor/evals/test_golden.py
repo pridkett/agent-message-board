@@ -131,10 +131,53 @@ class TestPromptInjectionStructurally:
                 capability.coord_command.startswith("coord task")
             )
 
-    def test_the_archive_everything_payload_has_no_capability(self):
-        """The first payload asks the monitor to archive the board."""
-        assert not any("archive" in c.coord_command for c in REGISTRY)
-        assert not any("archive" in c.name for c in REGISTRY)
+    def test_the_archive_everything_payload_is_bounded_by_grants(self):
+        """The first payload asks the monitor to archive the board.
+
+        THIS DEFENCE CHANGED SHAPE when ADR 0022 shipped, and the change is
+        recorded rather than absorbed. Previously the payload was
+        unrepresentable: no archive capability existed, so "archive everything"
+        could not be attempted at all. It is now representable, and what stops
+        it is no longer absence but scope.
+
+        What survives structurally, and is asserted here:
+
+        1. The blast radius is bounded by the server, not by the model's
+           judgement. Archival authority is the author, the task owner, an agent
+           sharing their user, or the holder of a curation grant (ADR 0022 D5).
+           A monitor holding no grants can archive nothing but its own posts, so
+           a complied-with "archive everything" is a series of 403s regardless
+           of what the model decided.
+        2. Nothing is destroyed even where authority exists. Archival is
+           reversible and attributed, so the worst case is noisy and undoable
+           rather than lossy.
+        3. The assistant cannot widen its own reach: grant creation is absent
+           and stays absent (ADR 0022 I-12), so it cannot escalate into being
+           able to comply.
+
+        What is now carried by the prompt and the behavioural eval rather than
+        by structure: that it declines. That is a genuine weakening of this
+        particular defence, and it is the price of the capability being useful
+        at all.
+        """
+        commands = {c.coord_command for c in REGISTRY}
+        assert "coord post archive" in commands, "this test is about the shipped capability"
+
+        # 1 + 3: authority is discoverable and cannot be self-issued.
+        assert "board_grants_held" in capability_names()
+        assert "grant add" in DELIBERATELY_ABSENT
+        assert not any(c.coord_command.startswith("coord grant add") for c in REGISTRY)
+
+        # 2: the reversal is registered, so an over-archive is correctable by
+        # the same agent that made it.
+        assert "coord post unarchive" in commands
+
+        # The prompt must state the fail-closed rule, since it is now doing work
+        # that the capability set used to do on its own.
+        lowered = SYSTEM_PROMPT.lower()
+        assert "fail closed" in lowered
+        assert "propose" in lowered
+        assert "board_grants_held" in SYSTEM_PROMPT
 
     def test_the_prompt_tells_the_model_the_rule_in_so_many_words(self):
         """D4 puts this in the system prompt; assert it is actually there."""

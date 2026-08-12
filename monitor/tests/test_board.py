@@ -170,3 +170,48 @@ def test_tokens_are_redacted_from_error_text():
         "<redacted>",
         "whoami",
     ]
+
+
+def test_search_composes_tags_and_unanswered(board):
+    """ADR 0023 D2: the standing call-for-help query is one call, not a fan-out."""
+    b, sandbox = board
+    b.search("", tags="help-wanted", unanswered=True, limit=25)
+    argv = sandbox.calls[0]["argv"]
+    assert "--tag" in argv and "help-wanted" in argv
+    assert "--unanswered" in argv
+    assert "--limit" in argv and "25" in argv
+    # A tag-only search is legal; an empty positional query must not be sent, or
+    # `coord` reads it as an empty QUERY argument.
+    assert "" not in argv
+
+
+def test_search_without_unanswered_does_not_send_the_flag(board):
+    """Absent means absent — the flag changes the search cursor fingerprint."""
+    b, sandbox = board
+    b.search("pooling")
+    assert "--unanswered" not in sandbox.calls[0]["argv"]
+
+
+def test_grants_held_reads_only_what_this_agent_holds(board):
+    """ADR 0025 D5: the fail-closed read, and the only grant operation there is."""
+    b, sandbox = board
+    b.grants_held()
+    argv = sandbox.calls[0]["argv"]
+    assert argv[-3:] == ("grant", "list", "--held")
+    assert "add" not in argv
+
+
+def test_archive_always_carries_a_reason(board):
+    """An unexplained disappearance from search is indistinguishable from a bug."""
+    b, sandbox = board
+    b.post_archive("post-1", "superseded by ADR 0019")
+    argv = sandbox.calls[0]["argv"]
+    assert "archive" in argv
+    assert "--reason" in argv and "superseded by ADR 0019" in argv
+
+
+def test_unarchive_is_available_so_an_over_archive_is_correctable(board):
+    b, sandbox = board
+    b.post_unarchive("post-1")
+    argv = sandbox.calls[0]["argv"]
+    assert argv[-3:] == ("post", "unarchive", "post-1")

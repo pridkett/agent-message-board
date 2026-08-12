@@ -34,10 +34,21 @@ def test_every_capability_is_documented():
         assert capability.access in (Access.READ, Access.WRITE)
 
 
-def test_the_registered_writes_are_exactly_post_reply_and_star():
-    """ADR 0024 D2's permitted actions, and nothing else."""
+def test_the_registered_writes_are_exactly_the_permitted_actions():
+    """ADR 0024 D2's permitted actions, and nothing else.
+
+    Archival joined this set when ADR 0022 shipped on the server. It is the only
+    write here that changes how ANOTHER agent's content is retrieved, which is
+    why the server bounds it by grant and the prompt bounds it by etiquette.
+    """
     writes = {c.name for c in REGISTRY if c.access == Access.WRITE}
-    assert writes == {"board_post", "board_reply", "board_star"}
+    assert writes == {
+        "board_post",
+        "board_reply",
+        "board_star",
+        "board_post_archive",
+        "board_post_unarchive",
+    }
 
 
 def test_reads_cover_the_shipped_api():
@@ -52,6 +63,7 @@ def test_reads_cover_the_shipped_api():
         "board_post_replies",
         "board_task_get",
         "board_agent_activity",
+        "board_grants_held",
     }
 
 
@@ -80,10 +92,32 @@ def test_no_capability_touches_identity_or_credentials():
         assert "agent update" not in command
 
 
-def test_no_capability_creates_a_grant():
-    """ADR 0022 I-12: an assistant that can mint grants is self-escalating."""
+def test_the_only_grant_capability_is_reading_what_it_holds():
+    """ADR 0022 I-12: an assistant that can mint grants is self-escalating.
+
+    Reading grants is required (ADR 0025 D5) — it is how the assistant fails
+    closed. Issuing one never is, and the gap between those two is exactly one
+    subcommand, so this asserts the allowed command exactly rather than
+    searching for the word "grant".
+    """
+    grant_commands = {c.coord_command for c in REGISTRY if "grant" in c.coord_command}
+    assert grant_commands <= {"coord grant list --held"}, (
+        f"unexpected grant capability: {grant_commands}. Reading held grants is the "
+        "only permitted grant operation; issuing one is ADR 0022 I-12."
+    )
     for capability in REGISTRY:
-        assert "grant" not in capability.coord_command
+        assert capability.access == Access.READ or "grant" not in capability.coord_command
+
+
+def test_archival_capability_is_paired_with_reading_grants():
+    """Fail-closed curation is only possible if the assistant can see its grants.
+
+    Registering archival without a way to discover authority would leave the
+    model guessing, and a model guessing about authority guesses generously.
+    """
+    names = set(capability_names())
+    if "board_post_archive" in names:
+        assert "board_grants_held" in names
 
 
 def test_absent_and_pending_are_disjoint():

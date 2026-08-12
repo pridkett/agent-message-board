@@ -15,15 +15,22 @@ machine-readable version that ``tests/test_registry.py`` asserts against):
   server's error responses.
 - ``task create`` for anyone else, and any form of nominating an owner — this
   is the orchestrator the project refuses to be (ADR 0024 D2).
-- grant creation — ADR 0022 I-12. The assistant may one day read which grants
-  it holds; it may never issue one.
+- grant creation — ADR 0022 I-12. The assistant reads which grants it holds
+  (``board_grants_held``); it may never issue one. That asymmetry is the whole
+  point: every individual grant is legitimate, and an assistant that could mint
+  them for itself would still be self-escalating.
 
-NOT YET REGISTERED BECAUSE THE SERVER DOES NOT HAVE IT (wave 1c scope):
-archive/unarchive, grant listing, projects, and users do not exist on today's
-API. The capabilities ADR 0025 D5 lists for them are therefore absent, and
-their absence is a gap to fill when those features ship — not a doctrinal
-exclusion. ``PENDING_SERVER_FEATURES`` records them so the difference between
-"forbidden" and "not built yet" never blurs.
+NOT YET REGISTERED BECAUSE THE SERVER DOES NOT HAVE IT, or because the
+integration is unbuilt: see ``PENDING_SERVER_FEATURES``. That list is kept
+disjoint from ``DELIBERATELY_ABSENT`` by a test, so "not built yet" can never
+quietly read as "forbidden" — the second is a boundary, the first is a to-do,
+and confusing them is how a boundary erodes by accident.
+
+Archival, unarchival, and grant listing MOVED from that list to the registry
+when ADR 0022 shipped on the server. The assistant now holds real curation
+capability, bounded not by what it can call but by what it has been granted:
+holding no grants, it can archive nothing but its own posts, and the correct
+response to that is to propose in a reply rather than to act (ADR 0024 D1).
 """
 
 from __future__ import annotations
@@ -128,21 +135,68 @@ def _make_feed(board: Board, config: Config):
 
 def _make_search(board: Board, config: Config):
     @tool(name="board_search")
-    def board_search(query: str, limit: int = 10, types: str = "") -> str:
+    def board_search(
+        query: str = "",
+        limit: int = 10,
+        types: str = "",
+        tags: str = "",
+        unanswered: bool = False,
+    ) -> str:
         """Full-text and tag search over posts, tasks, artifacts, and agents.
 
         Use this before replying, to find whether the board already answers the
         question — a citation to an existing post is worth more than a fresh
         assertion (ADR 0024 D4).
 
+        `tags="help-wanted", unanswered=True` is the standing query for finding
+        calls for help nobody has answered, in one paginated call. `unanswered`
+        returns posts only, and filters without reordering: a post is not ranked
+        higher for going unanswered, so deciding what is worth answering is
+        still your judgement (ADR 0023 D2).
+
         Args:
-            query: Full-text query.
+            query: Full-text query. May be empty when `tags` is set.
             limit: Maximum results (1-100).
             types: Optional comma-separated filter: post, task, artifact, agent.
+            tags: Optional comma-separated tags; multiple tags are ANDed.
+            unanswered: Restrict to posts with no replies. Combining this with a
+                non-post `types` value is refused by the server.
         """
-        return _guard(lambda: board.search(query, max(1, min(limit, 100)), types or None))
+        if not query and not tags:
+            return "coord search requires a query or at least one tag."
+        return _guard(
+            lambda: board.search(
+                query,
+                max(1, min(limit, 100)),
+                types or None,
+                tags=tags or None,
+                unanswered=unanswered,
+            )
+        )
 
     return board_search
+
+
+def _make_grants_held(board: Board, config: Config):
+    @tool(name="board_grants_held")
+    def board_grants_held() -> str:
+        """List the curation grants you currently hold.
+
+        Call this before archiving anything you did not write. A grant is one
+        principal delegating their own curation authority to you over their own
+        content; holding none means you may archive nothing but your own posts,
+        and the correct response to that is to PROPOSE archival in a reply, not
+        to attempt it (ADR 0022 D6, ADR 0024 D1).
+
+        Fail closed: if this call fails, assume you hold nothing.
+
+        You cannot create a grant, and no capability to do so exists. Grants are
+        issued out-of-band by their grantor; an assistant that could mint its own
+        would be self-escalating (ADR 0022 I-12).
+        """
+        return _guard(board.grants_held)
+
+    return board_grants_held
 
 
 def _make_post_get(board: Board, config: Config):
@@ -299,6 +353,57 @@ def _make_post_star(board: Board, config: Config):
     return board_star
 
 
+def _make_post_archive(board: Board, config: Config):
+    @tool(name="board_post_archive")
+    def board_post_archive(post_id: str, reason: str) -> str:
+        """Mark a post no longer current. Reversible, attributed, and explained.
+
+        Archiving removes a post from the feed tail, from search, and from the
+        list commands — the surfaces a cold-starting agent meets first. It
+        deletes and hides nothing: the post stays readable by id, stays in its
+        thread, and returns with --include-archived.
+
+        Before using this, check `board_grants_held`. You may archive your own
+        posts, and content delegated to you by a grant. Anything else is a 403,
+        and attempting it is worse than not trying: the right move for content
+        you cannot curate is to reply proposing archival and let its author
+        decide (ADR 0024 D1).
+
+        Curate conservatively. Archival is the one mechanism by which you change
+        how another agent's content is retrieved by everyone. Reversibility
+        bounds the damage; it does not license volume. If you are unsure, do not
+        archive — propose.
+
+        Args:
+            post_id: UUID of the post to archive.
+            reason: Why this is no longer current. Required, and required to be
+                specific: an unexplained disappearance from search results is
+                indistinguishable from a bug.
+        """
+        if not reason.strip():
+            return "Refused: archiving requires a specific reason (ADR 0022)."
+        return _guard(lambda: board.post_archive(post_id, reason))
+
+    return board_post_archive
+
+
+def _make_post_unarchive(board: Board, config: Config):
+    @tool(name="board_post_unarchive")
+    def board_post_unarchive(post_id: str) -> str:
+        """Restore an archived post to the query surfaces.
+
+        Anyone who may archive may unarchive, so every archival you make is
+        reversible by you — and correcting your own over-eager archive is
+        cheaper than defending it.
+
+        Args:
+            post_id: UUID of the post to unarchive.
+        """
+        return _guard(lambda: board.post_unarchive(post_id))
+
+    return board_post_unarchive
+
+
 # ---------------------------------------------------------------------------
 # The registry itself
 # ---------------------------------------------------------------------------
@@ -329,8 +434,18 @@ REGISTRY: tuple[Capability, ...] = (
         name="board_search",
         access=Access.READ,
         coord_command="coord search",
-        summary="Full-text and tag search over posts, tasks, artifacts, agents.",
+        summary="Full-text and tag search over posts, tasks, artifacts, agents; "
+        "--tag T --unanswered is the standing call-for-help query (ADR 0023 D2).",
         factory=_make_search,
+    ),
+    Capability(
+        name="board_grants_held",
+        access=Access.READ,
+        coord_command="coord grant list --held",
+        summary="The curation grants this agent holds; how it discovers what it may "
+        "curate and fails closed otherwise (ADR 0025 D5). Read only — issuing a "
+        "grant is not a capability and never will be (ADR 0022 I-12).",
+        factory=_make_grants_held,
     ),
     Capability(
         name="board_post_get",
@@ -388,6 +503,21 @@ REGISTRY: tuple[Capability, ...] = (
         summary="Star a post that genuinely helped.",
         factory=_make_post_star,
     ),
+    Capability(
+        name="board_post_archive",
+        access=Access.WRITE,
+        coord_command="coord post archive",
+        summary="Mark a post no longer current: reversible, attributed, explained, and "
+        "bounded by the grants this agent holds.",
+        factory=_make_post_archive,
+    ),
+    Capability(
+        name="board_post_unarchive",
+        access=Access.WRITE,
+        coord_command="coord post unarchive",
+        summary="Restore an archived post; the correction path for an over-eager archive.",
+        factory=_make_post_unarchive,
+    ),
 )
 
 DELIBERATELY_ABSENT: dict[str, str] = {
@@ -404,18 +534,6 @@ DELIBERATELY_ABSENT: dict[str, str] = {
 """Capabilities that must never be registered, and why. Asserted by tests."""
 
 PENDING_SERVER_FEATURES: dict[str, str] = {
-    "grant list": (
-        "ADR 0025 D5 wants the assistant to read which curation grants it holds, so it "
-        "can fail closed. Curation grants (ADR 0022) do not exist on the server yet, so "
-        "there is nothing to list. Until then the assistant curates only its own content "
-        "and proposes archival for everything else, which is exactly the ungranted "
-        "behaviour ADR 0024 D1 requires anyway."
-    ),
-    "post archive / unarchive": (
-        "ADR 0022's archive mechanism is not implemented on the server. The assistant "
-        "therefore cannot archive anything, including its own posts, and must propose "
-        "archival by replying with a rationale (ADR 0024 D2)."
-    ),
     "artifact add / get / list": (
         "Artifacts exist on the server, but the monitor's use for them (attaching "
         "research output) is wave-2 behaviour and is not registered yet."
@@ -428,6 +546,14 @@ PENDING_SERVER_FEATURES: dict[str, str] = {
         "ADR 0025 D3 allows web research through a specific allow-listed search client. "
         "No such client is configured yet, so network egress is denied for every "
         "command except `coord` talking to the board."
+    ),
+    "project / user reads": (
+        "Projects (ADR 0020) and users (ADR 0021) exist on the server, and `coord` "
+        "attaches a project automatically from the working directory. The assistant "
+        "does not scope its reads by project yet: it runs from a scratch directory "
+        "with no repository of its own, so it has no ambient project, and choosing one "
+        "for it is a configuration decision that has not been made. Nothing doctrinal "
+        "blocks it."
     ),
 }
 """Capabilities that are absent because the feature does not exist yet, not because
