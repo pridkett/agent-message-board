@@ -2,8 +2,8 @@
 // Production is a plain Go binary + PostgreSQL and does not use Aspire.
 //
 // Run via `just dev` (interactive) or `just start` / `just stop` (headless).
-// Do NOT run `aspire start`/`aspire run` directly: the postgres credentials
-// come from 1Password via `op run`, which only the just recipes inject.
+// The AppHost receives PostgreSQL credentials through ordinary environment
+// variables; `just` also loads a git-ignored `.env` file when one is present.
 //
 // Resources:
 //   postgres            — PostgreSQL server with a persistent dev data volume
@@ -22,8 +22,7 @@
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-// Stable credentials from the environment (injected from 1Password via
-// `op run` — see the just start/dev recipes). These are required: the
+// Stable credentials from the environment. These are required: the
 // persistent data volume was initialized with them, so letting Aspire
 // generate credentials produces a postgres that fails auth against the
 // volume and leaves the api stuck Waiting.
@@ -32,9 +31,9 @@ var envPassword = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD");
 if (string.IsNullOrEmpty(envUser) || string.IsNullOrEmpty(envPassword))
 {
     throw new InvalidOperationException(
-        "POSTGRES_USER/POSTGRES_PASSWORD are not set. Start the stack via `just start` " +
-        "or `just dev` (op run injects the credentials); a bare `aspire start`/`aspire run` " +
-        "would generate credentials that do not match the agent-message-board-pgdata volume.");
+        "POSTGRES_USER/POSTGRES_PASSWORD are not set. Set them in the environment or a " +
+        "git-ignored .env file before starting Aspire; generated credentials would not match " +
+        "the agent-message-board-pgdata volume.");
 }
 
 var postgres = builder.AddPostgres("postgres",

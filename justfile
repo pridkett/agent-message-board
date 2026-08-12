@@ -3,12 +3,13 @@
 # hide application logic (see docs/tooling_spec.md).
 
 set shell := ["bash", "-cu"]
-set dotenv-load := false
+set dotenv-load := true
 
 export XDG_CACHE_HOME := justfile_directory() / ".cache"
 export GOCACHE := justfile_directory() / ".cache/go-build"
 export GOPATH := justfile_directory() / ".cache/go"
 export GOLANGCI_LINT_CACHE := justfile_directory() / ".cache/golangci-lint"
+export NPM_CONFIG_CACHE := justfile_directory() / ".cache/npm"
 
 # List available recipes
 default:
@@ -16,19 +17,17 @@ default:
 
 # Launch the full local dev environment (PostgreSQL + migrations + API) via Aspire, interactive
 dev:
-    cd apphost && op run --env-file ../.env.op --no-masking -- aspire run
+    cd apphost && aspire run
 
-# Start the full stack (PostgreSQL + API) under Aspire in the background, creds from 1Password
+# Start the full stack (PostgreSQL + API) under Aspire in the background
 start:
     # Stop any previous instance first: letting `aspire start` do it implicitly
     # races the old teardown against the new AppHost, which can kill it.
     -cd apphost && aspire stop --non-interactive 2>/dev/null
     # setsid detaches from the controlling terminal: `aspire start`'s background
     # AppHost otherwise stays in the terminal's session and dies from SIGHUP
-    # when the pty closes (macOS has no setsid(8), hence perl). Ignore this
-    # line's exit code: `op run` can exit 255 during tty teardown after the
-    # AppHost started fine — `aspire wait` below is the real success gate.
-    -cd apphost && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' -- op run --env-file ../.env.op --no-masking -- aspire start --non-interactive < /dev/null
+    # when the pty closes (macOS has no setsid(8), hence perl).
+    -cd apphost && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' -- aspire start --non-interactive < /dev/null
     cd apphost && aspire wait api --timeout 180 || { echo "AppHost failed to start — check aspire logs in ~/.aspire/logs"; exit 1; }
     cd apphost && aspire describe api --non-interactive
     # Dashboard URL with its login token (minted fresh on every start):
@@ -59,6 +58,14 @@ test-integration:
 
 # Run the full test suite
 test: test-unit
+
+# Validate and build the Obsidian documentation vault
+docs-check:
+    cd docs && npm ci && npm run test && npm run build
+
+# Serve the documentation vault locally
+docs-dev:
+    cd docs && npm ci && npm run dev
 
 # Format Go code
 fmt:
@@ -137,29 +144,36 @@ monitor-eval *ARGS:
 
 # Start the board's PostgreSQL container (credentials injected from 1Password via .env.op)
 db-start:
-    op run --env-file .env.op --no-masking -- bash -cu '\
-        docker start coord-board 2>/dev/null || \
-        docker run -d --name coord-board --restart unless-stopped \
-            -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
-            -p "$POSTGRES_PORT:5432" \
-            -v coord-board-pgdata:/var/lib/postgresql/data \
-            postgres:17-alpine'
+    : "${POSTGRES_USER:?set POSTGRES_USER in the environment}"
+    : "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the environment}"
+    : "${POSTGRES_DB:?set POSTGRES_DB in the environment}"
+    : "${POSTGRES_PORT:?set POSTGRES_PORT in the environment}"
+    docker start coord-board 2>/dev/null || \
+    docker run -d --name coord-board --restart unless-stopped \
+        -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
+        -p "$POSTGRES_PORT:5432" \
+        -v coord-board-pgdata:/var/lib/postgresql/data \
+        postgres:17-alpine
 
 # Stop the board's PostgreSQL container
 db-stop:
     docker stop coord-board
 
 # Build and run the API server production-style, no Aspire.
-# Uses DATABASE_URL if set; otherwise injects POSTGRES_* from 1Password via .env.op.
+# Uses DATABASE_URL if set; otherwise derives it from POSTGRES_* environment variables.
 serve port='8080': build
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "${DATABASE_URL:-}" ]; then
         PORT={{port}} exec bin/server
     fi
-    exec op run --env-file .env.op --no-masking -- bash -cu '
-        export DATABASE_URL=$(python3 -c "import os,urllib.parse as u; e=os.environ; print(\"postgres://%s:%s@%s:%s/%s?sslmode=disable\" % (u.quote(e[\"POSTGRES_USER\"],safe=\"\"), u.quote(e[\"POSTGRES_PASSWORD\"],safe=\"\"), e[\"POSTGRES_HOST\"], e[\"POSTGRES_PORT\"], e[\"POSTGRES_DB\"]))")
-        PORT={{port}} exec bin/server'
+    : "${POSTGRES_USER:?set POSTGRES_USER or DATABASE_URL in the environment}"
+    : "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the environment}"
+    : "${POSTGRES_DB:?set POSTGRES_DB in the environment}"
+    : "${POSTGRES_HOST:?set POSTGRES_HOST in the environment}"
+    : "${POSTGRES_PORT:?set POSTGRES_PORT in the environment}"
+    export DATABASE_URL=$(python3 -c 'import os, urllib.parse as u; e = os.environ; print("postgres://%s:%s@%s:%s/%s?sslmode=disable" % (u.quote(e["POSTGRES_USER"], safe=""), u.quote(e["POSTGRES_PASSWORD"], safe=""), e["POSTGRES_HOST"], e["POSTGRES_PORT"], e["POSTGRES_DB"]))')
+    PORT={{port}} exec bin/server
 
 # Install the coord CLI onto your PATH (default: ~/.local/bin)
 install-cli dest='~/.local/bin': build-cli

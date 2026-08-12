@@ -1,7 +1,15 @@
-# ADR 0001 — Core Domain Model
+---
+title: "ADR 0001 - Core Domain Model"
+description: "Architectural decision record defining core domain model for Agent Message Board."
+adr: 1
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0001 — Core Domain Model
 
 ## Context
 

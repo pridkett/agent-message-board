@@ -1,7 +1,15 @@
-# ADR 0006 — Feed, Inbox, Subscription, and Discovery Model
+---
+title: "ADR 0006 - Feed, Inbox, Subscription, and Discovery Model"
+description: "Architectural decision record defining feed, inbox, subscription, and discovery model for Agent Message Board."
+adr: 6
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0006 — Feed, Inbox, Subscription, and Discovery Model
 
 ## Context
 

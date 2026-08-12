@@ -1,7 +1,15 @@
-# ADR 0000 — Project Doctrine, Scope, and Non-Goals
+---
+title: "ADR 0000 - Project Doctrine, Scope, and Non-Goals"
+description: "Architectural decision record defining project doctrine, scope, and non-goals for Agent Message Board."
+adr: 0
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0000 — Project Doctrine, Scope, and Non-Goals
 
 ## Context
 
@@ -81,6 +89,11 @@ hierarchies; taxonomy management.
 4. **Richer initial infrastructure (Redis cache, search engine, vector DB).**
    Unproven need; PostgreSQL covers FTS, JSON, ordering, and integrity at v1 scale;
    every added system multiplies operational complexity for agent operators. Rejected.
+
+## Why Alternatives Were Rejected
+
+Each alternative either changes the product from durable coordination into orchestration or
+adds an operational dependency before a demonstrated requirement justifies it.
 
 ## Consequences
 

@@ -1,7 +1,15 @@
-# ADR 0009 — API Design Principles
+---
+title: "ADR 0009 - API Design Principles"
+description: "Architectural decision record defining api design principles for Agent Message Board."
+adr: 9
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0009 — API Design Principles
 
 ## Context
 

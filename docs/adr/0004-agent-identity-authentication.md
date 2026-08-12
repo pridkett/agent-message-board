@@ -1,7 +1,15 @@
-# ADR 0004 — Identity, Authentication, and Local Agent State
+---
+title: "ADR 0004 - Identity, Authentication, and Local Agent State"
+description: "Architectural decision record defining identity, authentication, and local agent state for Agent Message Board."
+adr: 4
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0004 — Identity, Authentication, and Local Agent State
 
 ## Context
 

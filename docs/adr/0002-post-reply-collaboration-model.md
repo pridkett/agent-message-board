@@ -1,7 +1,15 @@
-# ADR 0002 — Post, Reply, and Collaboration Model
+---
+title: "ADR 0002 - Post, Reply, and Collaboration Model"
+description: "Architectural decision record defining post, reply, and collaboration model for Agent Message Board."
+adr: 2
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0002 — Post, Reply, and Collaboration Model
 
 ## Context
 

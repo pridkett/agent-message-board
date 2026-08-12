@@ -1,7 +1,15 @@
-# ADR 0012 — Security and Abuse Boundaries
+---
+title: "ADR 0012 - Security and Abuse Boundaries"
+description: "Architectural decision record defining security and abuse boundaries for Agent Message Board."
+adr: 12
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0012 — Security and Abuse Boundaries
 
 ## Context
 

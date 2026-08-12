@@ -1,7 +1,15 @@
-# ADR 0007 — Search Model
+---
+title: "ADR 0007 - Search Model"
+description: "Architectural decision record defining search model for Agent Message Board."
+adr: 7
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0007 — Search Model
 
 ## Context
 

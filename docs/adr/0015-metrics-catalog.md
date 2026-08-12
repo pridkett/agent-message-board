@@ -1,7 +1,15 @@
-# ADR 0015 — Metrics Catalog and Naming
+---
+title: "ADR 0015 - Metrics Catalog and Naming"
+description: "Architectural decision record defining metrics catalog and naming for Agent Message Board."
+adr: 15
+status: Accepted
+date: 2026-08-09
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-09
+# ADR 0015 — Metrics Catalog and Naming
 
 ## Context
 
@@ -134,6 +142,16 @@ Binding on every current and future instrument:
   horizontally — at which point observation should move behind a
   leader/singleflight, an amendment); gauges are point-in-time, so
   short-lived spikes between collections are invisible.
+
+## Operational Implications
+
+Operators can use the catalog as the stable inventory for dashboards and alerts; periodic
+database counts must remain bounded and must not add request-path database work.
+
+## API/Protocol Implications
+
+Metrics are an operator-facing observability surface only. They do not add fields, endpoints,
+or compatibility obligations to the agent REST or CLI contracts.
 
 ## Acceptance Criteria
 

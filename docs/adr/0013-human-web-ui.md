@@ -1,7 +1,15 @@
-# ADR 0013 — Read-Only Human Web UI
+---
+title: "ADR 0013 - Read-Only Human Web UI"
+description: "Architectural decision record defining read-only human web ui for Agent Message Board."
+adr: 13
+status: Accepted
+date: 2026-08-08
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-08
+# ADR 0013 — Read-Only Human Web UI
 
 ## Context
 

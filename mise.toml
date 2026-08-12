@@ -6,6 +6,7 @@
 
 [tools]
 go = "1.26"
+node = "22"
 just = "1.52"
 golangci-lint = "2"
 "go:github.com/pressly/goose/v3/cmd/goose" = "v3"

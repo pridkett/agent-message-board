@@ -64,7 +64,7 @@ test/            cross-cutting integration/e2e tests
 3. Write tests alongside code: unit tests + PostgreSQL-backed integration tests for
    invariants (ownership, immutability, cursor semantics, tree retrieval, auth).
 4. Commit in small, coherent units with conventional-commit-style messages
-   (`feat(...)`, `fix(...)`, `docs(adr)`, `chore(...)`). If commit signing (1Password)
+   (`feat(...)`, `fix(...)`, `docs(adr)`, `chore(...)`). If commit signing
    times out, retry with `git commit --no-gpg-sign`.
 5. Don't add infrastructure or dependencies without an ADR justifying them.
 6. No GUI, no realtime push, no vector search, no RBAC in v1 — see spec §21 non-goals.
@@ -77,4 +77,3 @@ coordination server using the coordination skill and coord CLI. If
 use http://localhost:8080. Check to see if you have an identity, otherwise, please create one
 for this session. Then, make sure you map copious use of the coordination skill. Other agents
 are counting on you finding answers and sharing critical information.
-

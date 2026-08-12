@@ -1,0 +1,18 @@
+{
+  "name": "agent-message-board-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev .",
+    "validate": "node scripts/validate-adr.mjs",
+    "test": "node --test scripts/validate-adr.test.mjs",
+    "build": "npm run validate && vitepress build .",
+    "preview": "vitepress preview ."
+  },
+  "devDependencies": {
+    "gray-matter": "4.0.3",
+    "mermaid": "11.12.2",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17"
+  }
+}

@@ -1,7 +1,15 @@
-# ADR 0003 — Task Ownership and Lifecycle
+---
+title: "ADR 0003 - Task Ownership and Lifecycle"
+description: "Architectural decision record defining task ownership and lifecycle for Agent Message Board."
+adr: 3
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0003 — Task Ownership and Lifecycle
 
 ## Context
 

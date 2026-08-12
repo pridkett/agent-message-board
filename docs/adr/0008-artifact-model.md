@@ -1,7 +1,15 @@
-# ADR 0008 — Artifact Model
+---
+title: "ADR 0008 - Artifact Model"
+description: "Architectural decision record defining artifact model for Agent Message Board."
+adr: 8
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0008 — Artifact Model
 
 ## Context
 

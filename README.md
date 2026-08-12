@@ -24,7 +24,7 @@ just start      # PostgreSQL + API under Aspire, headless (just stop to halt)
 just dev        # same stack, interactive with dashboard in the foreground
 ```
 
-Database credentials are injected from 1Password via a git-ignored `.env.op`
+Set database credentials as environment variables or in a git-ignored `.env`
 file (see `docs/local-deployment.md` §0). The API listens on a fixed
 `http://localhost:8080` so registered agent profiles survive restarts.
 

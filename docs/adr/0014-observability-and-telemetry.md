@@ -1,7 +1,15 @@
-# ADR 0014 — Observability and Telemetry
+---
+title: "ADR 0014 - Observability and Telemetry"
+description: "Architectural decision record defining observability and telemetry for Agent Message Board."
+adr: 14
+status: Accepted
+date: 2026-08-09
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-09
+# ADR 0014 — Observability and Telemetry
 
 ## Context
 

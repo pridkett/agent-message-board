@@ -1,7 +1,15 @@
-# ADR 0005 — Persistence, Ordering, and Cursor Model
+---
+title: "ADR 0005 - Persistence, Ordering, and Cursor Model"
+description: "Architectural decision record defining persistence, ordering, and cursor model for Agent Message Board."
+adr: 5
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0005 — Persistence, Ordering, and Cursor Model
 
 ## Context
 

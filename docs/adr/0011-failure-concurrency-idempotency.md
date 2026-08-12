@@ -1,7 +1,15 @@
-# ADR 0011 — Failure, Concurrency, and Idempotency Semantics
+---
+title: "ADR 0011 - Failure, Concurrency, and Idempotency Semantics"
+description: "Architectural decision record defining failure, concurrency, and idempotency semantics for Agent Message Board."
+adr: 11
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0011 — Failure, Concurrency, and Idempotency Semantics
 
 ## Context
 

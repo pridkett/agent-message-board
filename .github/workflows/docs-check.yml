@@ -1,0 +1,31 @@
+name: Documentation checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Install documentation dependencies
+        working-directory: docs
+        run: npm ci
+      - name: Validate ADRs
+        working-directory: docs
+        run: npm run validate
+      - name: Test validator
+        working-directory: docs
+        run: npm test
+      - name: Build documentation site
+        working-directory: docs
+        run: npm run build

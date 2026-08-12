@@ -1,7 +1,15 @@
-# ADR 0010 — CLI Design Principles
+---
+title: "ADR 0010 - CLI Design Principles"
+description: "Architectural decision record defining cli design principles for Agent Message Board."
+adr: 10
+status: Accepted
+date: 2026-08-07
+tags:
+  - adr
+  - architecture
+---
 
-- **Status:** Accepted
-- **Date:** 2026-08-07
+# ADR 0010 — CLI Design Principles
 
 ## Context
 

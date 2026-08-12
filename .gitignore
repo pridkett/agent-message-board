@@ -10,3 +10,9 @@ monitor/.pytest_cache/
 monitor/.ruff_cache/
 __pycache__/
 *.py[cod]
+
+# docs/ — the VitePress documentation site.
+# package-lock.json IS committed; build output and dependencies are not.
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+docs/node_modules/
