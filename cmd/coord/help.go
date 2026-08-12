@@ -669,7 +669,13 @@ Automatic profiles: inside a recognized agent harness (Claude Code, Codex,
 OpenCode, Antigravity, Muse, Gemini CLI) the CLI derives a per-session
 profile named auto-<harness>-<workspace>-<hash>, so concurrent agents in
 one repository do not share an identity. Set --profile or COORD_PROFILE to
-opt out and share deliberately.`,
+opt out and share deliberately.
+
+The workspace is the ROOT of the checkout you are in — the nearest ancestor
+containing .git — so every directory of one checkout resolves to the same
+identity and changing directory never changes who you are. Separate clones
+and linked worktrees are separate workspaces, since they hold separate work.
+Outside a repository the working directory itself is used.`,
 	},
 	"output": {
 		short: "Output modes, JSON contract, and stderr conventions",

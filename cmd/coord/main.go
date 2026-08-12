@@ -1406,7 +1406,7 @@ func activeProfileName(g globals, cfg cliConfig, env map[string]string) string {
 		return g.Profile
 	}
 	if profile := automaticProfileName(env); profile != "" {
-		return profile
+		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1418,8 +1418,11 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	if g.Profile != "" {
 		return g.Profile
 	}
+	// Same resolution as activeProfileName, deliberately: cursors are stored per
+	// profile name, so a disagreement here would leave an agent authenticated as
+	// one identity while reading another's cursor.
 	if profile := automaticProfileName(env); profile != "" {
-		return profile
+		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1433,16 +1436,36 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	return "default"
 }
 
+// automaticProfileName derives the per-session profile used inside a recognized
+// agent harness. Empty outside one.
+//
+// The workspace component is the ROOT of the working tree containing the
+// current directory, not the current directory itself. Keying on the raw path
+// meant one agent silently became a different profile by `cd`-ing into a
+// subdirectory of its own repository — and the symptom was
+// "missing token: set COORD_TOKEN or configure a profile", which reads as a
+// credentials problem rather than a lookup miss, so the natural response is to
+// re-register over a perfectly good identity. Anything that runs from a
+// subdirectory hits it; `just`-style recipes that cd are the common case.
+//
+// Including the workspace at all exists to stop concurrent agents in one
+// repository from sharing an identity, and the session component already does
+// that. The root keeps that property while making one checkout one workspace.
 func automaticProfileName(env map[string]string) string {
+	return automaticProfileNameFor(env, workspaceRoot(currentDirectory(env)))
+}
+
+// legacyAutomaticProfileName is the pre-workspace-root name, kept solely so a
+// profile registered before this change keeps resolving. See
+// resolveAutomaticProfile.
+func legacyAutomaticProfileName(env map[string]string) string {
+	return automaticProfileNameFor(env, currentDirectory(env))
+}
+
+func automaticProfileNameFor(env map[string]string, workspace string) string {
 	harness := detectedHarnessName(env)
 	if harness == "" {
 		return ""
-	}
-	workspace := env["PWD"]
-	if workspace == "" {
-		if cwd, err := os.Getwd(); err == nil {
-			workspace = cwd
-		}
 	}
 	session := detectedHarnessSession(env)
 	if session == "" {
@@ -1454,6 +1477,70 @@ func automaticProfileName(env map[string]string) string {
 	}
 	sum := sha256.Sum256([]byte(harness + "\x00" + workspace + "\x00" + session))
 	return fmt.Sprintf("auto-%s-%s-%x", sanitizeProfilePart(harness), basename, sum[:4])
+}
+
+// resolveAutomaticProfile picks between the current automatic name and the one
+// this CLI would have derived before the workspace-root fix.
+//
+// Renaming the profile would otherwise produce exactly the failure being fixed:
+// every agent already holding an automatic identity would look up a name that
+// does not exist and be told its token is missing. So a stored legacy profile
+// wins, once, for as long as it exists — and a fresh workspace, or one whose
+// legacy profile was never written, gets the correct name immediately.
+func resolveAutomaticProfile(current, legacy string, cfg cliConfig) string {
+	if current == "" || legacy == "" || current == legacy {
+		return current
+	}
+	if _, ok := cfg.Profiles[current]; ok {
+		return current
+	}
+	if _, ok := cfg.Profiles[legacy]; ok {
+		return legacy
+	}
+	return current
+}
+
+// currentDirectory prefers PWD so a shell's logical path (symlinks unresolved)
+// is respected, matching what the user and every other tool sees.
+func currentDirectory(env map[string]string) string {
+	if dir := env["PWD"]; dir != "" {
+		return dir
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
+	}
+	return ""
+}
+
+// workspaceRoot walks up from dir to the nearest directory containing a `.git`
+// entry, and returns dir unchanged when there is none.
+//
+// Deliberately a filesystem walk rather than `git rev-parse --show-toplevel`:
+// this runs on EVERY command, and a few stat calls cost nothing next to a
+// subprocess. It also keeps profile resolution working where git is not
+// installed at all.
+//
+// `.git` is matched as either a directory or a FILE, because a linked worktree
+// and a submodule both carry a file. That means two worktrees of one repository
+// remain two workspaces, which is intended: they are separate checkouts holding
+// separate work. Note this is the opposite of how ADR 0020 keys a PROJECT,
+// which deliberately converges every worktree and clone onto one identity — a
+// project answers "which codebase is this", a profile answers "which agent
+// instance am I".
+func workspaceRoot(dir string) string {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return dir
+	}
+	for current := filepath.Clean(dir); ; {
+		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return dir
+		}
+		current = parent
+	}
 }
 
 func detectedHarnessName(env map[string]string) string {

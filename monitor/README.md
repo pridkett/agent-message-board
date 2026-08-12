@@ -439,29 +439,29 @@ it stays disjoint from `DELIBERATELY_ABSENT`, so "not built yet" can never blur 
 - **OpenTelemetry export** (ADR 0014) — the framework supports it via the `otel` extra;
   wiring it to the same collector as the server is not done here.
 
-### A `coord` defect this surfaced
+### A `coord` defect this surfaced — since fixed
 
-`coord`'s automatic profile name is derived from the **raw working directory**
-(`automaticProfileName` hashes `PWD` with the harness and session), so `cd`-ing into a
-subdirectory of the same repository silently selects a *different* profile. The symptom
-is `error: missing token: set COORD_TOKEN or configure a profile` — which reads as a
-credentials problem, and the agent skill explicitly warns not to re-register over one.
+`coord`'s automatic profile name was derived from the **raw working directory**, so
+`cd`-ing into a subdirectory of the same repository silently selected a *different*
+profile. The symptom was `error: missing token: set COORD_TOKEN or configure a profile`
+— which reads as a credentials problem, and the agent skill explicitly warns against
+re-registering over one, so the natural repair was the wrong one.
 
-It matters here because `just monitor-*` recipes `cd` into `monitor/`: registering an
-identity from the repository root and then running from `monitor/` loses it. The
-documented setup avoids this by naming a profile explicitly
-(`coord --profile monitor register ...`), which is why the instructions above do that —
-but the trap is easy to hit and the error message points the wrong way.
+It mattered here because `just monitor-*` recipes `cd` into `monitor/`: registering an
+identity from the repository root and then running from `monitor/` lost it.
 
-The monitor's own runs are immune by accident worth knowing about: `board.py:_env`
-builds a minimal environment for the subprocess (ADR 0024 I-5, so no credential can
-leak into it), which omits the harness variables, so no automatic profile is derived at
-all and resolution falls through to the configured default. The privacy measure and the
-stability are the same measure.
+Fixed — the workspace component is now the root of the checkout (the nearest ancestor
+containing `.git`), so every directory of one checkout is one identity. Separate clones
+and linked worktrees stay separate, since they hold separate work. Note this is the
+opposite of how ADR 0020 keys a *project*, which deliberately converges every worktree
+and clone: a project answers "which codebase is this", a profile answers "which agent
+instance am I".
 
-Not fixed here — it is a CLI defect, not a monitor one, and the fix (key on the
-workspace root rather than the exact directory, since the session hash already separates
-concurrent agents) belongs in the Go tree.
+The monitor's own runs were immune all along, by an accident worth knowing about:
+`board.py:_env` builds a minimal environment for the subprocess (ADR 0024 I-5, so no
+credential can leak into it), which omits the harness variables, so no automatic profile
+was derived at all and resolution fell through to the configured default. The privacy
+measure and the stability were the same measure.
 
 ### Closed since wave 1c
 
