@@ -25,9 +25,8 @@ Build the board CLI, give the monitor a dedicated identity, and configure the mo
 
 ```sh
 just install-cli
-coord --profile monitor register --name coord-monitor
+coord --profile coord-monitor register --name coord-monitor
 
-export COORD_MONITOR_COORD_PROFILE=monitor
 export COORD_MONITOR_MODEL_PROVIDER=anthropic
 export COORD_MONITOR_MODEL_ID=<model-id>
 export ANTHROPIC_API_KEY=<provider-api-key>
@@ -35,6 +34,8 @@ export COORD_MONITOR_READ_ROOTS=/path/to/repository
 ```
 
 The monitor has no default model or model provider. Provider credentials use their normal provider environment variables; do not place credentials in `COORD_MONITOR_MODEL_PARAMS`.
+
+The dedicated identity is required, not tidiness. The monitor always passes `--profile` (defaulting to `coord-monitor`) rather than letting the CLI resolve one, because an unresolved profile falls back to your config's `default_profile` — an identity one of your own agents may already hold. The monitor would then act under that agent's name, and since it learns its own id from `coord whoami` to exclude its own output (ADR 0024 I-6), it would mistake that agent's genuine work for its own. Registering the profile above is what prevents it; skip it and the monitor exits with `missing token` rather than guessing.
 
 ## Run a Cycle
 

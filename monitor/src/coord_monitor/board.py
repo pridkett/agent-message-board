@@ -94,8 +94,12 @@ class Board:
             argv += ["--project", self.config.project]
         else:
             argv += ["--no-project"]
-        if self.config.coord_profile:
-            argv += ["--profile", self.config.coord_profile]
+        # ALWAYS explicit. Omitting --profile does not leave the monitor
+        # anonymous; it lets the CLI resolve an identity from the config's
+        # default_profile (or "default"), which is very likely a human's own
+        # agent. See DEFAULT_COORD_PROFILE in config.py for why that is a
+        # correctness bug and not merely untidy.
+        argv += ["--profile", self.config.coord_profile]
         if self.config.coord_config:
             argv += ["--config", str(self.config.coord_config)]
         argv += ["--server", self.config.server_url, "--json"]

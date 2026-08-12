@@ -241,3 +241,40 @@ def test_feed_since_last_can_peek_without_advancing(tmp_path):
     Board(config, sandbox).feed_since_last(limit=1, save=False)
     argv = sandbox.calls[0]["argv"]
     assert "--since-last" in argv and "--no-save" in argv and "1" in argv
+
+
+def test_profile_is_always_explicit_even_when_unconfigured(tmp_path):
+    """The monitor never runs on an inherited identity.
+
+    Omitting --profile does not leave `coord` anonymous: outside a recognized
+    harness it resolves the config's default_profile, falling back to
+    "default". Both are ordinary identities a human's agent may already own,
+    so the monitor would post, star, and archive as that agent -- and, because
+    it learns its own id from `coord whoami`, would treat that agent's genuine
+    work as its own output and skip it under ADR 0024 I-6 self-exclusion.
+    """
+    config = Config(model_provider="anthropic", model_id="m", scratch_dir=tmp_path)
+    sandbox = FakeSandbox(tmp_path)
+    Board(config, sandbox).whoami()
+
+    argv = sandbox.calls[0]["argv"]
+    assert "--profile" in argv, "monitor must never omit --profile"
+    assert argv[argv.index("--profile") + 1] == "coord-monitor"
+
+
+def test_configured_profile_still_wins(tmp_path):
+    config = Config(
+        model_provider="anthropic", model_id="m", scratch_dir=tmp_path, coord_profile="ops-monitor"
+    )
+    sandbox = FakeSandbox(tmp_path)
+    Board(config, sandbox).whoami()
+    argv = sandbox.calls[0]["argv"]
+    assert argv[argv.index("--profile") + 1] == "ops-monitor"
+
+
+def test_default_profile_cannot_collide_with_an_automatic_one(tmp_path):
+    """Automatic CLI profiles are always "auto-"-prefixed, so this name is safe."""
+    from coord_monitor.config import DEFAULT_COORD_PROFILE
+
+    assert not DEFAULT_COORD_PROFILE.startswith("auto-")
+    assert DEFAULT_COORD_PROFILE not in ("default", "env", "")

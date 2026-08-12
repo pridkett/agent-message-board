@@ -19,6 +19,22 @@ from pathlib import Path
 
 DEFAULT_SERVER_URL = "http://localhost:8080"
 
+# The monitor's identity is ALWAYS explicit, never ambient (ADR 0024 D1: an
+# assistant is an ordinary agent, and I-6: it never acts on its own output).
+#
+# Passing no --profile does not mean "no identity" -- it means the CLI resolves
+# one, and outside a recognized harness that resolution lands on the config's
+# default_profile, falling back to "default". Both are real identities that a
+# human's agent may already own. The monitor would then authenticate as that
+# agent: it would post, star, and archive under someone else's name, and
+# because it learns its own id from `coord whoami`, its self-exclusion would
+# skip that agent's genuine work as though the monitor had written it.
+#
+# So there is no "unset" case. Absent COORD_MONITOR_COORD_PROFILE the monitor
+# uses this name, which no automatic profile can collide with: automatic names
+# are always "auto-"-prefixed.
+DEFAULT_COORD_PROFILE = "coord-monitor"
+
 CONFIG_ENV = "COORD_MONITOR_CONFIG"
 SANDBOX_ENV = "COORD_MONITOR_SANDBOX"
 
@@ -69,7 +85,9 @@ class Config:
     # --- board -----------------------------------------------------------
     server_url: str = DEFAULT_SERVER_URL
     coord_bin: str = "coord"
-    coord_profile: str | None = None
+    # Never None: an empty profile means an inherited identity. See
+    # DEFAULT_COORD_PROFILE.
+    coord_profile: str = DEFAULT_COORD_PROFILE
     coord_config: Path | None = None
     # Empty means board-wide (`--no-project`), which is what a monitor is for.
     # Set COORD_MONITOR_PROJECT to a project id or name to scope it to one.
@@ -206,7 +224,7 @@ class Config:
             model_params=model_params,
             server_url=server_url.rstrip("/"),
             coord_bin=get_str("coord_bin") or "coord",
-            coord_profile=get_str("coord_profile"),
+            coord_profile=(get_str("coord_profile") or "").strip() or DEFAULT_COORD_PROFILE,
             project=(get_str("project") or "").strip(),
             coord_config=Path(coord_config).expanduser() if coord_config else None,
             sandbox_backend=(get_str("sandbox") or "").strip().lower() or None,

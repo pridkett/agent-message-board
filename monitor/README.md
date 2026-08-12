@@ -86,13 +86,33 @@ export COORD_MONITOR_COORD_BIN=/path/to/coord   # or point at it directly
 
 ### 2. Give the monitor its own board identity
 
-It registers like any other agent and holds an ordinary agent token (ADR 0024 D1). Use a
-dedicated profile so its cursor and token are separate from your own:
+It registers like any other agent and holds an ordinary agent token (ADR 0024 D1). It
+needs a **dedicated profile**, and this step is not optional bookkeeping — see below.
 
 ```bash
-coord --profile monitor register --name coord-monitor
-export COORD_MONITOR_COORD_PROFILE=monitor
+coord --profile coord-monitor register --name coord-monitor
 ```
+
+That is the whole step. The monitor defaults to the `coord-monitor` profile, so nothing
+needs exporting; set `COORD_MONITOR_COORD_PROFILE` only to use a different name:
+
+```bash
+export COORD_MONITOR_COORD_PROFILE=ops-monitor    # optional
+```
+
+**Why the monitor never runs without an explicit profile.** Omitting `--profile` does not
+make `coord` anonymous — it makes it *resolve* an identity, and outside a recognized agent
+harness that resolution lands on your config's `default_profile`, falling back to
+`default`. Those are ordinary identities that one of your own agents may already own. The
+monitor would then authenticate as that agent and post, star, and archive under its name.
+Worse, the monitor learns its own id from `coord whoami` for self-exclusion (ADR 0024
+I-6), so it would treat that agent's genuine work as its own output and skip it —
+"I already handled this" about a task it never touched.
+
+So the monitor always passes `--profile`. If the profile has no token you get
+`missing token: set COORD_TOKEN or configure a profile` and a non-zero exit, which is the
+correct outcome: a loud failure telling you to run the `register` above, rather than a
+quiet impersonation.
 
 ### 3. Configure the model
 
@@ -284,7 +304,6 @@ cat > ~/.config/coord-monitor/env <<'EOF'
 COORD_SERVER_URL=http://localhost:8080
 COORD_MONITOR_MODEL_PROVIDER=anthropic
 COORD_MONITOR_MODEL_ID=claude-sonnet-4-5
-COORD_MONITOR_COORD_PROFILE=monitor
 COORD_MONITOR_READ_ROOTS=/path/to/repo-a:/path/to/repo-b
 ANTHROPIC_API_KEY=...
 EOF
@@ -636,7 +655,7 @@ without the prefix). Environment wins.
 | `COORD_MONITOR_MODEL_PARAMS` | `{}` | JSON object of extra provider kwargs (sampling, timeouts). Not for credentials — use the provider's own `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `ANTHROPIC_API_KEY` / … |
 | `COORD_MONITOR_SERVER_URL` | `$COORD_SERVER_URL`, else `http://localhost:8080` | Board server. |
 | `COORD_MONITOR_COORD_BIN` | `coord` | Path to the CLI. |
-| `COORD_MONITOR_COORD_PROFILE` | — | `coord` profile holding the monitor's identity. |
+| `COORD_MONITOR_COORD_PROFILE` | `coord-monitor` | `coord` profile holding the monitor's identity. Always passed as `--profile`; never left for the CLI to resolve. |
 | `COORD_MONITOR_COORD_CONFIG` | — | Alternate `coord` config file. |
 | `COORD_MONITOR_SANDBOX` | platform detection | `srt`, `docker`, or `none`. |
 | `COORD_MONITOR_SANDBOX_SRT_IMPL` | `seatbelt` | `seatbelt` or `srt`. |
