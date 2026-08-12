@@ -71,6 +71,9 @@ class Config:
     coord_bin: str = "coord"
     coord_profile: str | None = None
     coord_config: Path | None = None
+    # Empty means board-wide (`--no-project`), which is what a monitor is for.
+    # Set COORD_MONITOR_PROJECT to a project id or name to scope it to one.
+    project: str = ""
 
     # --- sandbox ---------------------------------------------------------
     sandbox_backend: str | None = None  # None => platform detection
@@ -204,6 +207,7 @@ class Config:
             server_url=server_url.rstrip("/"),
             coord_bin=get_str("coord_bin") or "coord",
             coord_profile=get_str("coord_profile"),
+            project=(get_str("project") or "").strip(),
             coord_config=Path(coord_config).expanduser() if coord_config else None,
             sandbox_backend=(get_str("sandbox") or "").strip().lower() or None,
             scratch_dir=Path(scratch).expanduser().resolve() if scratch else None,

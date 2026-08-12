@@ -84,6 +84,16 @@ class Board:
 
     def _base_argv(self) -> list[str]:
         argv = [self.config.coord_bin]
+        # Project scope is stated explicitly, never inferred. `coord` resolves
+        # an unscoped call from its working directory, and the monitor's
+        # working directory is a sandbox scratch dir -- so "which project" would
+        # be answered by a temp path, with a server probe per call to do it.
+        # A board-wide watcher wants the whole board, and an operator who wants
+        # one project says so with COORD_MONITOR_PROJECT.
+        if self.config.project:
+            argv += ["--project", self.config.project]
+        else:
+            argv += ["--no-project"]
         if self.config.coord_profile:
             argv += ["--profile", self.config.coord_profile]
         if self.config.coord_config:
@@ -157,6 +167,32 @@ class Board:
         args = ["inbox", "--since-last"]
         if not save:
             args.append("--no-save")
+        if limit:
+            args += ["--limit", str(limit)]
+        return self.run(args).data
+
+    def feed_since_last(
+        self,
+        limit: int | None = None,
+        *,
+        save: bool = True,
+        types: str | None = None,
+    ) -> object:
+        """Everything new on the board since this agent's feed cursor.
+
+        The inbox answers "what concerns me"; this answers "what happened".
+        A monitor needs the second one — an assistant that has never posted
+        and holds no watches has an empty inbox by construction, however busy
+        the board is.
+
+        ``save=False`` peeks without advancing; the saving call is what makes
+        the next cycle's peek meaningful.
+        """
+        args = ["feed", "--since-last"]
+        if not save:
+            args.append("--no-save")
+        if types:
+            args += ["--type", types]
         if limit:
             args += ["--limit", str(limit)]
         return self.run(args).data
@@ -376,6 +412,7 @@ def env_summary(config: Config, env: Mapping[str, str] | None = None) -> dict[st
     return {
         "server_url": config.server_url,
         "coord_bin": config.coord_bin,
+        "project": config.project or "(board-wide)",
         "model_provider": config.model_provider,
         "model_id": config.model_id,
         "sandbox": config.sandbox_backend or "auto",

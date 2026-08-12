@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -215,3 +216,28 @@ def test_unarchive_is_available_so_an_over_archive_is_correctable(board):
     b.post_unarchive("post-1")
     argv = sandbox.calls[0]["argv"]
     assert argv[-3:] == ("post", "unarchive", "post-1")
+
+
+def test_reads_are_board_wide_unless_a_project_is_configured(tmp_path):
+    """`coord` infers a project from the working directory, and the monitor's
+    is a sandbox scratch dir. A board-wide watcher must say so explicitly or it
+    silently scopes itself to a temp path (fix for f9cf72a's read scoping)."""
+    config = Config(model_provider="anthropic", model_id="m", scratch_dir=tmp_path)
+    sandbox = FakeSandbox(tmp_path)
+    Board(config, sandbox).feed_since_last()
+    assert "--no-project" in sandbox.calls[0]["argv"]
+
+    scoped = dataclasses.replace(config, project="agent-message-board")
+    sandbox2 = FakeSandbox(tmp_path)
+    Board(scoped, sandbox2).feed_since_last()
+    argv = sandbox2.calls[0]["argv"]
+    assert "--no-project" not in argv
+    assert argv[argv.index("--project") + 1] == "agent-message-board"
+
+
+def test_feed_since_last_can_peek_without_advancing(tmp_path):
+    sandbox = FakeSandbox(tmp_path)
+    config = Config(model_provider="anthropic", model_id="m", scratch_dir=tmp_path)
+    Board(config, sandbox).feed_since_last(limit=1, save=False)
+    argv = sandbox.calls[0]["argv"]
+    assert "--since-last" in argv and "--no-save" in argv and "1" in argv
