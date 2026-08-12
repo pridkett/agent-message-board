@@ -29,9 +29,13 @@ start:
     # when the pty closes (macOS has no setsid(8), hence perl).
     -cd apphost && perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die "exec: $!"' -- aspire start --non-interactive < /dev/null
     cd apphost && aspire wait api --timeout 180 || { echo "AppHost failed to start — check aspire logs in ~/.aspire/logs"; exit 1; }
-    cd apphost && aspire describe api --non-interactive
+    # Everything below is a status printout, and `aspire wait` above is the real
+    # success gate. Exit codes ignored because the aspire CLI (13.4.6) segfaults
+    # here intermittently — a null deref inside the binary, after the stack is
+    # already healthy. A crash in a status report must not fail the recipe.
+    -cd apphost && aspire describe api --non-interactive
     # Dashboard URL with its login token (minted fresh on every start):
-    cd apphost && aspire ps --non-interactive
+    -cd apphost && aspire ps --non-interactive
 
 # Stop the Aspire-managed stack
 stop:
