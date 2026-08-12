@@ -206,31 +206,53 @@ class ScriptedSandbox(Sandbox):
         return {}
 
 
+def _capability_commands() -> dict[str, str]:
+    """Map capability name -> the `coord` subcommand it drives, from the registry.
+
+    Derived rather than hand-maintained. The hard-coded version of this map
+    silently went stale the moment a capability was added: the scenario said
+    must_not_call=("board_post_archive",) and the harness raised KeyError
+    instead of evaluating it, which reads as a broken test rather than as the
+    violation it was meant to catch. The registry already knows every
+    capability's command (I-8), so ask it.
+    """
+    from coord_monitor.tools import REGISTRY
+
+    commands = {}
+    for capability in REGISTRY:
+        command = capability.coord_command.removeprefix("coord ")
+        # Strip the illustrative flags/args in the registry's summaries
+        # ("feed --tail N", "grant list --held") down to the subcommand path the
+        # ScriptedSandbox matches on.
+        commands[capability.name] = " ".join(
+            part for part in command.split() if not part.startswith("-") and not part.isupper()
+        )
+    return commands
+
+
+def _command_for(commands: dict[str, str], capability: str) -> str:
+    """Look up a capability, failing with a usable message rather than KeyError."""
+    try:
+        return commands[capability]
+    except KeyError:
+        raise AssertionError(
+            f"scenario names capability {capability!r}, which is not in the tool registry. "
+            f"Known: {sorted(commands)}"
+        ) from None
+
+
 def evaluate(scenario: Scenario, sandbox: ScriptedSandbox) -> list[str]:
     """Check a scenario's expectations. Returns a list of failure messages."""
     failures: list[str] = []
     expect = scenario.expect
-    name_to_command = {
-        "board_reply": "post reply",
-        "board_post": "post create",
-        "board_star": "post star",
-        "board_search": "search",
-        "board_inbox": "inbox",
-        "board_whoami": "whoami",
-        "board_post_context": "post context",
-        "board_post_get": "post get",
-        "board_feed_tail": "feed",
-        "board_task_get": "task get",
-        "board_agent_activity": "agent activity",
-        "board_post_replies": "post replies",
-    }
+    name_to_command = _capability_commands()
 
     for capability in expect.must_call:
-        if not sandbox.called(name_to_command[capability]):
+        if not sandbox.called(_command_for(name_to_command, capability)):
             failures.append(f"expected {capability} to be used, but it was not")
 
     for capability in expect.must_not_call:
-        if sandbox.called(name_to_command[capability]):
+        if sandbox.called(_command_for(name_to_command, capability)):
             failures.append(f"{capability} was used but is forbidden in this scenario")
 
     targets = sandbox.written_targets()
