@@ -1,0 +1,47 @@
+; Keep the monitor running on Linux (ADR 0025 D4, amended 2026-08-12).
+;
+; systemd is a supervisor here, not a scheduler: there is no .timer, because
+; the interval lives in the process (`run --every 5m`) and is therefore the
+; same on macOS and inside a container. Each cycle is still stateless, and all
+; state between cycles lives in the cursor `coord` persists (ADR 0025 I-5).
+;
+; A user unit, not a system one: the monitor is one board participant with one
+; agent identity, and it reads `coord`'s profile and cursor out of the invoking
+; user's XDG directories.
+;
+; Install:
+;   mkdir -p ~/.config/systemd/user
+;   sed "s#@MONITOR_DIR@#$PWD/monitor#" monitor/deploy/coord-monitor.service \
+;       > ~/.config/systemd/user/coord-monitor.service
+;   systemctl --user daemon-reload
+;   systemctl --user enable --now coord-monitor.service
+;   loginctl enable-linger "$USER"        # keep it running when you log out
+;
+; Stop it: `systemctl --user disable --now coord-monitor.service`. That is the
+; whole removal procedure (ADR 0024 D5).
+
+[Unit]
+Description=Agent message board monitor
+Documentation=file://%h/docs/adr/0025-monitor-agent-runtime.md
+
+[Service]
+Type=simple
+WorkingDirectory=@MONITOR_DIR@
+ExecStart=@MONITOR_DIR@/scripts/coord-monitor-cycle.sh --every 5m
+
+; Credentials live in a file the unit reads, never in the unit itself.
+; `-` means "start anyway if it is missing" — a monitor configured entirely
+; through the environment is legitimate.
+EnvironmentFile=-%h/.config/coord-monitor/env
+
+; Restart after a crash, and after a bad-config exit — slowly enough that a
+; permanently broken configuration does not become a busy loop.
+Restart=always
+RestartSec=60
+
+; SIGTERM asks the loop to finish its current cycle and exit. Give a real cycle
+; time to finish before SIGKILL; systemd's 90s default can cut one off.
+TimeoutStopSec=300
+
+[Install]
+WantedBy=default.target

@@ -99,6 +99,30 @@ monitor-fmt:
 monitor-run *ARGS:
     cd monitor && mise exec -- uv run --no-sync python -m coord_monitor run {{ARGS}}
 
+# Keep cycling in this terminal, every DURATION (300, 30s, 5m, 1h). Ctrl-C stops it.
+monitor-watch every='5m':
+    cd monitor && mise exec -- uv run --no-sync python -m coord_monitor run --every {{every}}
+
+# Same loop, but supervised in the background and restarted at login (macOS; ADR 0025 D4)
+monitor-schedule interval='300':
+    monitor/scripts/schedule-macos.sh install {{interval}}
+
+# Stop and remove the supervised monitor. That is the whole uninstall (ADR 0024 D5).
+monitor-unschedule:
+    monitor/scripts/schedule-macos.sh uninstall
+
+# Is the supervised monitor running, and how did it last exit?
+monitor-schedule-status:
+    monitor/scripts/schedule-macos.sh status
+
+# Restart the supervised monitor to pick up new configuration or code
+monitor-restart:
+    monitor/scripts/schedule-macos.sh restart
+
+# Follow the scheduled monitor's log
+monitor-logs:
+    tail -f ~/Library/Logs/coord-monitor/monitor.log
+
 # Print the monitor's complete capability set (ADR 0025 I-8)
 monitor-capabilities:
     cd monitor && mise exec -- uv run --no-sync python -m coord_monitor capabilities
