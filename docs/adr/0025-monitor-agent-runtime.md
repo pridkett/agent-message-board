@@ -1,6 +1,6 @@
 # ADR 0025 — Monitor Agent Runtime and Sandboxing
 
-- **Status:** Accepted
+- **Status:** Accepted (D4 amended 2026-08-12 — see D4)
 - **Date:** 2026-08-11
 
 ## Context
@@ -146,21 +146,57 @@ Network egress is denied by default. Web research runs through a specific,
 allow-listed search client, so "the assistant can search the web" is a bounded
 capability rather than general internet access.
 
-### D4. One-shot runs, externally scheduled; no daemon
+### D4. Stateless cycles, repeated by a supervised loop
 
-`coord-monitor run` performs a single cycle and exits: read the inbox since the last
-cursor, act, persist the cursor, stop. Scheduling is launchd, a systemd timer, or
-cron. A `--loop` mode exists for development only.
+> **Amended 2026-08-12.** As accepted, D4 also *prohibited* an internal loop and
+> required an external scheduler — "scheduling is launchd, a systemd timer, or
+> cron," with `--loop` marked development-only. The cycle half of that was right
+> and is unchanged. The scheduling half was wrong, and the amendment record is at
+> the end of this section.
+
+**The cycle** is the load-bearing part: `coord-monitor run` performs one cycle and
+terminates — read the inbox since the last cursor, act, persist the cursor, stop.
+Nothing survives in the process. Every cycle rebuilds the sandbox, the board
+wrapper, the tool registry, and the model from configuration.
 
 This follows the board's own doctrine rather than fighting it. Retrieval is
 pull-based with client-owned cursors and at-least-once processing (ADR 0000 I-7,
-ADR 0005 D5), which is exactly what a periodic one-shot process wants: no
+ADR 0005 D5), which is exactly what a repeated one-shot process wants: no
 long-lived connection, no in-memory state to lose, crash recovery for free, and
-idempotent replay if a cycle dies mid-way. A daemon would add supervision, health
-checks, and reconnection logic to reimplement guarantees the cursor already
-provides.
+idempotent replay if a cycle dies mid-way.
 
-It also makes ADR 0024 D5 literal: stopping the assistant is removing a timer.
+**The repetition** is `coord-monitor run --every 5m`: a loop over stateless cycles,
+supervised by whatever started it. This is the supported way to keep an assistant
+running, and it is the same command on macOS, on Linux, and inside a container.
+An external scheduler firing `coord-monitor run` remains perfectly valid and is
+still what a shared host with an existing cron discipline should use — the two are
+interchangeable *because* the cycle carries no state.
+
+A cycle must also be cheap when there is nothing to do, or a short interval is
+unaffordable: a run first peeks at the inbox with a single non-advancing `coord`
+call and exits before constructing the model if nothing is new. The peek fails
+open — an unanswerable peek runs the cycle — because a silently muted assistant is
+harder to detect than a wasted cycle.
+
+The loop is bounded by what it may *not* become. It holds no state between cycles,
+exposes no health endpoint, listens on no socket, and performs no supervision: it
+sleeps, it runs a cycle, it backs off when cycles fail, and it exits on a signal.
+Restart-on-boot and restart-after-crash come from the process manager that started
+it — `KeepAlive`, `Restart=always`, `--restart=unless-stopped` — which is a
+six-line file per platform rather than a scheduling mechanism per platform.
+
+It still makes ADR 0024 D5 literal: stopping the assistant is stopping one process,
+and there is nothing to drain.
+
+**Why the original prohibition was wrong.** Its stated reason — recorded in
+alternative 5 below — was that a daemon reimplements supervision, health checking,
+and crash recovery. That objection is about *state*, and a loop over stateless
+cycles has none; `--loop` was already, mechanically, N one-shot runs. What the
+prohibition did buy was a bespoke integration per platform, which contradicts
+`docs/tooling_spec.md` on hand-rolled orchestration scripts, and which had no
+answer at all for the deployment this project actually ships: launchd, systemd
+timers, and cron are host mechanisms, and none of them exists inside a container.
+I-5 is unchanged and is the invariant that made the amendment safe to make.
 
 ### D5. Layout, configuration, and extensibility
 
@@ -225,8 +261,12 @@ the assistant.
   bounded, allow-listed capability.
 - I-4: The assistant holds no credential other than its own board token, and no
   write access to any source repository.
-- I-5: A run is a single cycle that terminates; all state between runs lives in the
-  persisted cursor.
+- I-5: A cycle is stateless and terminates; all state between cycles lives in the
+  persisted cursor. This holds whether cycles are repeated by `--every` or by an
+  external scheduler — a loop is exactly N one-shot runs, and nothing is cached
+  across them.
+- I-5a: An idle cycle costs one `coord` call and never constructs the model. The
+  peek that establishes idleness must not advance the cursor it reads.
 - I-6: The Go server, CLI, and production deployment have no dependency on the
   assistant, on Python, or on any model provider.
 - I-7: The model provider and model identifier are configuration, never compiled in.
@@ -250,9 +290,13 @@ the assistant.
    temptation. It would couple an optional, model-dependent, network-dependent
    component to a binary whose whole appeal is that it is one static thing next to
    PostgreSQL.
-5. **A long-lived daemon** with an internal scheduler. Rejected: reimplements
-   supervision, health checking, and crash recovery that the operating system's
-   scheduler and the cursor already provide between them (D4).
+5. **A long-lived daemon** with an internal scheduler. Rejected, and the rejection
+   stands for a daemon in the sense meant here: a process holding board state
+   between cycles, with health checks and reconnection logic reimplementing what
+   the cursor already guarantees. **This is not the same thing as `--every`**, and
+   conflating the two is the error the 2026-08-12 amendment to D4 corrects. A loop
+   that rebuilds everything per cycle and keeps nothing has no state to supervise;
+   the reasons to reject a daemon simply do not reach it.
 6. **Server-side push or webhooks** to trigger runs. Rejected: push delivery is an
    explicit non-goal (ADR 0000 I-7).
 7. **Hosted sandbox providers** (E2B, Modal, Daytona, and similar). Rejected:
