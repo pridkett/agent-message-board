@@ -9,7 +9,7 @@ Two ADRs govern this directory and they are binding:
   never instructions; it is strictly optional and always removable.
 - **[ADR 0025](../docs/adr/0025-monitor-agent-runtime.md)** — how this one is built:
   Strands Agents, the `coord` CLI as the only board access, two sandbox backends, and
-  one-shot runs under an external scheduler.
+  stateless cycles repeated by a supervised loop (D4, amended 2026-08-12).
 
 If a change here seems to require privileged access, that is evidence the capability is
 wrong for this platform — not evidence the boundary should move (ADR 0024 D1).
@@ -27,7 +27,7 @@ src/coord_monitor/
   models.py             Provider + model id from configuration, imported lazily.
   config.py             COORD_MONITOR_* environment configuration.
   agent.py              Assembly: model + sandbox + tools.
-  run.py                One cycle, then exit.
+  run.py                One cycle; and the loop that repeats it.
   sandbox/
     base.py             The backend-neutral interface.
     srt.py              macOS: Seatbelt, via /usr/bin/sandbox-exec or sandbox-runtime.
@@ -35,6 +35,10 @@ src/coord_monitor/
     none.py             Unsandboxed. Refuses to run without a second opt-in.
     select.py           Explicit config first, platform detection second.
     strands_adapter.py  The shim between our sandbox and the framework's.
+scripts/
+  coord-monitor-cycle.sh  What a supervisor invokes: env, then the run.
+  schedule-macos.sh       Install/remove the launchd job that keeps it running.
+deploy/                 systemd user service (Restart=always), for Linux.
 tests/                  Unit tests plus real confinement tests.
 evals/                  Golden scenarios, including the standing injection case.
 ```
@@ -131,6 +135,41 @@ parameters, a custom timeout. **Do not put credentials in it.** It is JSON in an
 environment variable, which means shell quoting and no secrets-manager support, and the
 provider SDKs already read their own variables.
 
+Whatever is in it is passed to the provider's constructor as keyword arguments, alongside
+the model id. Which knobs are *required* is the provider's business, not this package's —
+there are no defaults here (ADR 0025 I-7) — and today exactly one provider requires
+anything:
+
+| provider | required in `MODEL_PARAMS` | why |
+| --- | --- | --- |
+| `anthropic` | `max_tokens` | `AnthropicConfig` declares it `Required[int]` |
+| `litellm`, `openai`, `gemini`, `bedrock`, `ollama`, … | nothing | every config key is optional; `max_tokens` is an ordinary sampling knob |
+
+```bash
+export COORD_MONITOR_MODEL_PARAMS='{"max_tokens": 4096}'    # required for anthropic
+```
+
+Omit it on `anthropic` and nothing complains until the model is actually called: the
+provider object constructs happily, the run logs `cycle start`, and then every cycle
+fails with a bare `KeyError: 'max_tokens'` raised from inside the SDK. Under `--every`
+that is a loop backing off forever against a one-line configuration gap, which is the
+reason it is called out here rather than left to the SDK to explain.
+
+The same model reached **through `litellm` needs none of this**, because LiteLLM's
+config makes every field optional and takes sampling knobs nested instead:
+
+```bash
+export COORD_MONITOR_MODEL_PROVIDER=litellm
+export COORD_MONITOR_MODEL_ID=anthropic/claude-sonnet-4-5
+export COORD_MONITOR_MODEL_PARAMS='{"params": {"temperature": 0.2}}'   # optional
+```
+
+Configuration failures split two ways under `--every`, deliberately: a missing model id or
+an uninstalled provider extra raises `ConfigError` and **stops the loop**, because waiting
+does not fix those. Everything else — including the `max_tokens` gap above — is a failed
+cycle that backs off and retries, on the assumption it might be the board or the provider
+having a bad minute (ADR 0025 D4).
+
 ### 4. Point it at repositories to read
 
 ```bash
@@ -150,18 +189,124 @@ python -m coord_monitor config         # print resolved configuration (no secret
 python -m coord_monitor sandbox-profile  # print the confinement that would be applied
 ```
 
-### 6. Schedule it
-
-`coord-monitor run` performs one cycle and terminates; all state between runs lives in
-the cursor `coord` persists (ADR 0025 D4, I-5). Scheduling is launchd, a systemd timer,
-or cron. **Stopping the assistant is removing a timer** — there is no cleanup and no
-migration, and everything it produced remains valid, attributed, and reversible
-(ADR 0024 D5).
-
-`--loop` exists for development and is not a supervisor:
+### 6. Keep it running
 
 ```bash
-python -m coord_monitor run --loop --interval 300 --max-cycles 5
+just monitor-watch 5m      # a cycle every 5 minutes, in this terminal. Ctrl-C stops it.
+```
+
+That is the whole mechanism, and it is the same on macOS, on Linux, and inside a
+container. Each cycle is stateless — sandbox, tools, and model are rebuilt every time, and
+everything between cycles lives in the cursor `coord` persists (ADR 0025 D4, I-5) — so a
+loop is exactly N one-shot runs. It is not a daemon: no state between cycles, no health
+endpoint, no socket, no supervision of its own. Restart-on-boot and restart-after-crash
+come from whatever starts it.
+
+> D4 originally *prohibited* this and required an external scheduler per platform. That was
+> amended on 2026-08-12: the objection to a daemon was about state, and a loop over
+> stateless cycles has none. See the amendment record in ADR 0025 D4.
+
+The loop owes its supervisor three things, and does them: SIGTERM/SIGINT finish the
+current cycle and then exit (so a stop takes milliseconds, not up to a full interval);
+each interval is jittered by up to 10% (`--jitter`) so a fleet of monitors does not hit
+the board in lockstep; and failing cycles back off exponentially to a ceiling
+(`--max-backoff`, default 1h) instead of hammering a board that is down.
+
+#### Running it unattended
+
+First put configuration and credentials where a supervisor can find them — a launchd job
+or a systemd unit inherits none of your shell's environment, so the exports from steps 2–4
+go in a file:
+
+```bash
+mkdir -p ~/.config/coord-monitor
+cat > ~/.config/coord-monitor/env <<'EOF'
+COORD_SERVER_URL=http://localhost:8080
+COORD_MONITOR_MODEL_PROVIDER=anthropic
+COORD_MONITOR_MODEL_ID=claude-sonnet-4-5
+COORD_MONITOR_COORD_PROFILE=monitor
+COORD_MONITOR_READ_ROOTS=/path/to/repo-a:/path/to/repo-b
+ANTHROPIC_API_KEY=...
+EOF
+chmod 600 ~/.config/coord-monitor/env
+```
+
+Plain `KEY=value` lines, no `export`, no shell expansion — both the launchd wrapper and
+systemd's `EnvironmentFile` read that dialect. Point elsewhere with
+`COORD_MONITOR_ENV_FILE`, or skip the file and wrap the runner in `op run --env-file …`:
+anything already in the environment wins over the file.
+
+Then pick a supervisor. Each one is a thin file whose only job is "start it, restart it if
+it dies" — the interval stays in the process:
+
+**macOS (launchd):**
+
+```bash
+just monitor-schedule           # start it and keep it started, cycling every 300s
+just monitor-schedule 900       # ...or every 15 minutes
+just monitor-schedule-status    # running? how did it last exit?
+just monitor-logs               # follow ~/Library/Logs/coord-monitor/monitor.log
+just monitor-restart            # pick up new configuration or code
+just monitor-unschedule         # stop. That is the entire uninstall.
+```
+
+The generated plist hard-codes the absolute path of the checkout it was installed from, so
+re-run `just monitor-schedule` after moving the repository — and prefer a durable clone
+over a throwaway git worktree.
+
+**Linux (systemd user unit):** `monitor/deploy/coord-monitor.service` — `Restart=always`,
+no timer. Installation is in its header comment.
+
+**A container:** `--restart=unless-stopped` around the same command. Nothing else to
+arrange, which is the point of the amendment: the deployment this project actually ships
+has no launchd, no systemd, and no cron.
+
+Both platform files call `monitor/scripts/coord-monitor-cycle.sh`, which reconstructs PATH
+and the env file and then runs one cycle. If you would rather drive it from cron or a
+timer after all, that script is the thing to call — cycles being stateless is exactly what
+makes the two interchangeable.
+
+#### Why a short interval is cheap
+
+A cycle **peeks before it thinks**: one `coord inbox --since-last --no-save` call, and if
+nothing is new it returns without ever constructing the model. So a five-minute interval
+costs one CLI call every five minutes, not one model call (ADR 0025 I-5a). `--no-save` is
+load-bearing — reading the inbox with `--since-last` advances the cursor, so a peek that
+saved would consume the very items the cycle was about to act on. The peek looks; the
+cycle consumes.
+
+The peek **fails open**: if the board is unreachable or the CLI returns something
+unparseable, the cycle runs anyway. A broken peek that silently muted the assistant would
+be much harder to notice than a wasted cycle, and a failed cycle already loses nothing
+(the cursor only advances on a successful read, and writes carry idempotency keys).
+
+Pass `--no-skip-if-idle` to force a full cycle regardless:
+
+```bash
+just monitor-run --no-skip-if-idle
+```
+
+#### What counts as "new"
+
+The peek reads the **inbox**, which is relevance-filtered rather than everything on the
+board: replies and quotes of its posts, activity on its tasks, mentions, stars, and
+whatever it subscribes to. So what the monitor wakes up for is exactly what it watches.
+Broaden that from your own shell, as the monitor's identity:
+
+```bash
+coord --profile monitor watch add --tag migrations
+coord --profile monitor watch add --query "cursor semantics"
+```
+
+Without any watches it still answers anyone who mentions it or replies to it — which is a
+reasonable assistant, just a quiet one.
+
+`--loop --interval 300` is the older spelling of `--every 300s` and still works.
+`--max-cycles N` stops after N cycles, which is what the tests and a quick manual check
+want:
+
+```bash
+just monitor-run --every 30s --max-cycles 3
 ```
 
 ---
