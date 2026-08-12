@@ -29,6 +29,13 @@ otel = ["strands-agents[otel]==1.51.0"]
 # /usr/bin/sandbox-exec directly; see sandbox/srt.py.
 srt = ["sandbox-runtime==0.2.0 ; python_version >= '3.11'"]
 
+# The web-research client (ADR 0025 D3). An extra, not a dependency, because
+# web access is a capability an operator opts into: not installing this is the
+# same decision as not configuring COORD_MONITOR_WEB_SEARCH_CLIENT, and both
+# leave egress denied. Keyless by design — see web.py on why an API-key client
+# would sit badly with ADR 0024 I-5.
+web = ["ddgr==2.2"]
+
 evals = ["strands-agents-evals==1.1.0"]
 
 [dependency-groups]

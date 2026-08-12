@@ -563,6 +563,9 @@ otel = [
 srt = [
     { name = "sandbox-runtime", marker = "python_full_version >= '3.11'" },
 ]
+web = [
+    { name = "ddgr" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -573,6 +576,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ddgr", marker = "extra == 'web'", specifier = "==2.2" },
     { name = "sandbox-runtime", marker = "python_full_version >= '3.11' and extra == 'srt'", specifier = "==0.2.0" },
     { name = "strands-agents", specifier = "==1.51.0" },
     { name = "strands-agents", extras = ["anthropic"], marker = "extra == 'anthropic'", specifier = "==1.51.0" },
@@ -584,7 +588,7 @@ requires-dist = [
     { name = "strands-agents-evals", marker = "extra == 'evals'", specifier = "==1.1.0" },
     { name = "strands-agents-tools", specifier = "==0.8.6" },
 ]
-provides-extras = ["anthropic", "openai", "gemini", "litellm", "ollama", "otel", "srt", "evals"]
+provides-extras = ["anthropic", "openai", "gemini", "litellm", "ollama", "otel", "srt", "web", "evals"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -648,6 +652,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c7/1a/15b92b25eb6ce3089cd49377ae990a0f3ad485a510f968aed1f19dbdcdf2/cryptography-50.0.0-pp311-pypy311_pp73-manylinux_2_34_aarch64.whl", hash = "sha256:62598a8a57f815db4c6259a4e97d857dab56697e7de8e8ab02352ab74da1995d", size = 4691924, upload-time = "2026-07-31T14:24:58.082Z" },
     { url = "https://files.pythonhosted.org/packages/62/15/219075012ab13e8905f3cd572204f4acb4b111df787104346b9bc0cea789/cryptography-50.0.0-pp311-pypy311_pp73-manylinux_2_34_x86_64.whl", hash = "sha256:07479a1cb08219ab719147e742e76090c9c773321959bb94946fffdd397a6437", size = 4699593, upload-time = "2026-07-31T14:24:59.951Z" },
     { url = "https://files.pythonhosted.org/packages/8e/b5/c2c5fce26f0ee40d21bafe7f191d29a34b35a65ac4fe8a1191d1983612e9/cryptography-50.0.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:c99c003e088647b8a5b7c145d6f78c335f6348332b62e142d411c4b63d1460b9", size = 3813796, upload-time = "2026-07-31T14:25:02.298Z" },
+]
+
+[[package]]
+name = "ddgr"
+version = "2.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/d5/ac3cb201fd8369acdf39f2e1f2f5786f04a7f827e3d0c915e3e5d6f8c9e9/ddgr-2.2.tar.gz", hash = "sha256:f58a5eea5e0916a2594eab7d5a8f97c21cbfcb9347dccb60570ccb9cb2c7cbb8", size = 39765, upload-time = "2023-12-29T02:34:22.318Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/c2/0cb3d33303b678cc3ca93cc73e4587360be286a9f7932a952810910059bb/ddgr-2.2-py3-none-any.whl", hash = "sha256:5db4e8a4323ce748d40fcdec0c476fc4685e9bb942b79a566eec4f7577bd1037", size = 38313, upload-time = "2023-12-29T02:34:19.95Z" },
 ]
 
 [[package]]

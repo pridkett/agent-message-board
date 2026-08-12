@@ -27,6 +27,10 @@ ALLOWED_COMMANDS: dict[str, str] = {
     # enforced separately, below.
     "git": "Read-only inspection of local repositories (log, show, diff, grep, ls-files).",
     "rg": "ripgrep: content search across read-only repository mounts.",
+    # Web research (ADR 0025 D3), and the only command besides `coord` that is
+    # ever granted egress. Its flags are bounded below: several of ddgr's would
+    # turn a search client into something else entirely.
+    "ddgr": "DuckDuckGo search client; the one web-research capability.",
     # A small read-only utility set. Deliberately small; growing it is a
     # reviewable diff rather than an emergent capability.
     "cat": "Print a file the assistant has already located.",
@@ -76,6 +80,43 @@ _GIT_CONFIG_WRITE_FLAGS = frozenset(
     {"--add", "--unset", "--unset-all", "--replace-all", "--edit", "-e", "--rename-section"}
 )
 
+# ddgr is a search client, but several of its flags make it something else, and
+# they are the flags an injected instruction would reach for. An ALLOW-list,
+# not a deny-list, so a future ddgr release cannot add a dangerous flag that
+# this file has never heard of:
+#
+#   --url-handler UTIL   runs `Popen([UTIL, url])` — arbitrary program execution
+#   -j / --ducky         opens the first result in a browser, via the same path
+#   --gb / --gui-browser same
+#   -p / --proxy         tunnels every query through an attacker-named host,
+#                        which is exfiltration with the sandbox's blessing
+#   --unsafe             disables safe search
+#
+# What remains is querying and formatting, which is all a search client needs.
+ALLOWED_DDGR_FLAGS: frozenset[str] = frozenset(
+    {
+        "--json",
+        "--np",
+        "--noprompt",
+        "-n",
+        "--num",
+        "-w",
+        "--site",
+        "-t",
+        "--time",
+        "-x",
+        "--expand",
+        "-r",
+        "--reg",
+        "-C",
+        "--nocolor",
+        "--colorize",
+        "--noua",
+        "--rev",
+        "--reverse",
+    }
+)
+
 
 def _basename(command: str) -> str:
     return os.path.basename(command)
@@ -108,8 +149,26 @@ def check_argv(argv: Sequence[str]) -> tuple[str, ...]:
 
     if name == "git":
         _check_git(argv)
+    if name == "ddgr":
+        _check_ddgr(argv)
 
     return argv
+
+
+def _check_ddgr(argv: Sequence[str]) -> None:
+    """Bound the search client to searching (see ALLOWED_DDGR_FLAGS)."""
+    for element in argv[1:]:
+        if not element.startswith("-"):
+            continue  # a query term
+        flag = element.split("=", 1)[0]
+        if flag in ALLOWED_DDGR_FLAGS:
+            continue
+        raise CommandNotAllowedError(
+            f"Refused: `ddgr {flag}` is not one of the search flags the monitor allows. "
+            "Several ddgr flags turn it into something other than a search client — "
+            "--url-handler and --ducky execute a program, --proxy redirects every query "
+            "through a named host. Allowed: " + ", ".join(sorted(ALLOWED_DDGR_FLAGS)) + "."
+        )
 
 
 def _check_git(argv: Sequence[str]) -> None:

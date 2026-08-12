@@ -62,6 +62,15 @@ _WRITABLE_DEVICES = (
 )
 
 
+def _external_proxy_port() -> str:
+    """Port of a filtering proxy the operator runs, or empty.
+
+    The one arrangement sandbox-runtime 0.2.0 wires up end to end (see
+    SeatbeltSandbox._check_srt_can_route).
+    """
+    return os.environ.get("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "").strip()
+
+
 def _sb_string(value: str) -> str:
     """Quote a path for a Seatbelt profile (TinyScheme string literal)."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -167,6 +176,56 @@ class SeatbeltSandbox(Sandbox):
             )
         return "\n".join(lines) + "\n"
 
+    def check_network(self, network: NetworkPolicy) -> None:
+        """Report up front whether this implementation can confine ``network``.
+
+        `srt` runs a filtering proxy and allow-lists domains, so it can confine
+        anything we ask for. The default Seatbelt implementation matches IP
+        literals, so a domain policy is unsatisfiable — and building the profile
+        is exactly the check, so this asks for one and lets it refuse.
+        """
+        impl = os.environ.get("COORD_MONITOR_SANDBOX_SRT_IMPL", "seatbelt").strip().lower()
+        if impl == "srt":
+            self._check_srt_can_route(network)
+            return None
+        self.build_profile(network)
+        return None
+
+    def _check_srt_can_route(self, network: NetworkPolicy) -> None:
+        """sandbox-runtime 0.2.0 cannot give a child filtered egress on its own.
+
+        Verified against the installed package rather than inferred: its runner
+        starts HTTP and SOCKS proxies on ephemeral ports, but
+        ``generate_proxy_env_vars`` is called with the CONFIGURED ports, which
+        are the "use an external proxy instead of starting one" settings and are
+        normally unset. With both None it returns no proxy variables at all, and
+        the macOS profile then computes ``has_network = False``. The child gets
+        no proxy to talk to and no direct network either, so every request fails
+        DNS resolution.
+
+        The failure is quiet in the worst way: a search client exits 0 with an
+        empty result set, which reads as "the web has nothing on this".
+
+        So an egress policy is refused unless an external proxy port is
+        configured, which is the one arrangement 0.2.0 does wire up. ADR 0025 D3
+        chose sandbox-runtime for exactly this capability and called it a
+        research preview that "may change or disappear"; this is that risk
+        arriving, and it fails closed.
+        """
+        if not network.hosts:
+            return
+        external_proxy = os.environ.get("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "").strip()
+        if external_proxy:
+            return
+        raise SandboxCapabilityError(
+            "sandbox-runtime 0.2.0 does not hand a sandboxed child the proxy it starts: "
+            "it only exports HTTP_PROXY when an EXTERNAL proxy port is configured, so the "
+            "child gets no egress and requests fail DNS resolution while the client still "
+            "exits 0 with no results. Set COORD_MONITOR_SRT_HTTP_PROXY_PORT to the port of "
+            "a filtering proxy you run, or use the docker backend, whose network scoping "
+            "does work."
+        )
+
     def run(
         self,
         argv: Sequence[str],
@@ -235,6 +294,13 @@ class SeatbeltSandbox(Sandbox):
                 "allowed_domains": sorted({h.rpartition(":")[0] for h in network.hosts if h}),
                 "denied_domains": [],
                 "allow_local_binding": False,
+                # Naming an external proxy port is what makes 0.2.0 export
+                # HTTP_PROXY to the child at all; see _check_srt_can_route.
+                **(
+                    {"http_proxy_port": int(_external_proxy_port())}
+                    if network.hosts and _external_proxy_port()
+                    else {}
+                ),
             },
             "filesystem": {
                 "deny_read": [str(self.home)],

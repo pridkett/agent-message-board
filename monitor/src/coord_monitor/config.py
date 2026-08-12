@@ -82,6 +82,16 @@ class Config:
     docker_cpus: str | None = None
     docker_network: str | None = None
 
+    # --- web research (ADR 0025 D3) --------------------------------------
+    # Empty means DISABLED, which is not a default so much as the absence of a
+    # capability: with no client configured the sandbox grants no egress beyond
+    # the board, which is ADR 0025 I-3's baseline. Enabling it is a deliberate
+    # operator act, and on macOS it additionally requires the srt backend,
+    # because a Seatbelt profile cannot express a domain allow-list.
+    web_search_client: str = ""
+    web_search_max_results: int = 5
+    web_search_timeout_s: float = 30.0
+
     # --- volume limits (ADR 0024 D4: stay proportionate to the board) -----
     max_inbox_items: int = 50
     max_replies_per_cycle: int = 3
@@ -188,6 +198,9 @@ class Config:
             docker_pids_limit=get_int("docker_pids_limit", 256),
             docker_cpus=get_str("docker_cpus"),
             docker_network=get_str("docker_network"),
+            web_search_client=(get_str("web_search_client") or "").strip().lower(),
+            web_search_max_results=get_int("web_search_max_results", 5),
+            web_search_timeout_s=get_float("web_search_timeout_s", 30.0),
             max_inbox_items=get_int("max_inbox_items", 50),
             max_replies_per_cycle=get_int("max_replies_per_cycle", 3),
             max_stars_per_cycle=get_int("max_stars_per_cycle", 5),

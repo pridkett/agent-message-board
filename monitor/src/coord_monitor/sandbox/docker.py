@@ -25,6 +25,7 @@ from .base import (
     NetworkPolicy,
     RunResult,
     Sandbox,
+    SandboxCapabilityError,
     SandboxUnavailableError,
 )
 
@@ -71,6 +72,30 @@ class DockerSandbox(Sandbox):
                 "docker was not found on PATH; set COORD_MONITOR_DOCKER_BIN or "
                 "COORD_MONITOR_SANDBOX=srt on macOS."
             )
+
+    def check_network(self, network: NetworkPolicy) -> None:
+        """Refuse a web-research policy unless the operator has bounded egress.
+
+        Docker's unit of network policy is a NETWORK, not a host, so this
+        backend cannot express "only these domains" the way the policy asks. For
+        the board that gap is small and local — one loopback service on a
+        developer machine. For web research it is the whole point of the
+        capability: falling back to `--network=bridge` would hand a process that
+        acts on untrusted input unrestricted egress, which is exactly what
+        ADR 0025 I-3 says web access must not be.
+
+        So the operator names a network they have constrained, and that naming
+        IS the bound. Without it the capability is unavailable rather than
+        unconfined.
+        """
+        if network.label == "web-search" and network.hosts and not self.network_name:
+            raise SandboxCapabilityError(
+                "the docker backend cannot restrict egress to specific domains, and without "
+                "COORD_MONITOR_DOCKER_NETWORK it would fall back to --network=bridge, which "
+                "is unrestricted egress for a process acting on untrusted input (ADR 0025 "
+                "I-3). Name a network you have constrained to the search client's endpoints."
+            )
+        return None
 
     def container_path(self, host_path: Path) -> str:
         """Map a host path into the container's view of it."""

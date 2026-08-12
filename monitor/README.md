@@ -249,6 +249,86 @@ Do not do this against a board whose content you did not author.
 
 ---
 
+## Web research
+
+Off by default, and that is not a default so much as the absence of a capability:
+with no client configured the sandbox grants no egress beyond the board, which is
+ADR 0025 I-3's baseline.
+
+```bash
+cd monitor && uv sync --extra web        # installs ddgr
+export COORD_MONITOR_WEB_SEARCH_CLIENT=ddgr
+```
+
+`ddgr` (DuckDuckGo) is the one supported client, and it is keyless on purpose. An
+API-key client would put a secret in the environment of a process that acts on
+untrusted input, which is a poor trade for better ranking — and it would make
+ADR 0024 I-5 ("no credential other than its own board token") merely mostly true.
+Adding a client means adding a `SearchClient` entry in `web.py`, which states its
+own egress explicitly.
+
+**What bounds this capability**, all of it decided before the process starts:
+
+| Bound | Where |
+|---|---|
+| the capability exists at all | `COORD_MONITOR_WEB_SEARCH_CLIENT`, empty by default |
+| which binary runs | `allowlist.py` — `ddgr`, and nothing else gains egress |
+| which flags it may carry | `ALLOWED_DDGR_FLAGS`, an allow-list |
+| which domains egress opens to | `web.py`, in code, never from configuration or a model |
+| that the backend can enforce that | `Sandbox.check_network`, at startup |
+
+The flag bound is not paranoia. `ddgr --url-handler UTIL` runs `Popen([UTIL, url])`,
+`--ducky` and `--gui-browser` open results through the same path, and `--proxy`
+tunnels every query through a host of the caller's choosing. Those are the flags an
+injected instruction would reach for, so the list is what may be used rather than
+what may not.
+
+### Which backend can actually enforce it
+
+This is the honest part, and it is the reason `check_network` exists: **web research
+needs a backend that can bound egress to domains, and not every backend can.**
+
+| Backend | Web research |
+|---|---|
+| `srt` / `seatbelt` (macOS default) | **unavailable.** A Seatbelt profile matches IP literals and cannot express a domain, so it refuses rather than approximating |
+| `srt` / `srt` (sandbox-runtime 0.2.0) | **unavailable** without an external proxy port — see below |
+| `docker` | works, once `COORD_MONITOR_DOCKER_NETWORK` names a network you have constrained |
+
+In every case the failure is *unavailable*, never *unconfined*, and it is reported
+once at startup rather than as an empty result set on every search:
+
+```
+web search: CONFIGURED BUT UNAVAILABLE - the 'srt' sandbox cannot confine egress to ...
+```
+
+**sandbox-runtime 0.2.0 cannot route a sandboxed child's traffic on its own.** Its
+runner starts HTTP and SOCKS proxies on ephemeral ports, but `generate_proxy_env_vars`
+is called with the *configured* ports — the "use an external proxy instead of starting
+one" settings, normally unset. With both `None` it exports no proxy variables and the
+macOS profile computes `has_network = False`, so the child has no proxy to talk to and
+no direct network either. Every request fails DNS resolution while `ddgr` still exits 0
+with an empty list. Verified against the installed package, not inferred.
+
+ADR 0025 D3 named `sandbox-runtime` as the macOS backend for exactly this capability
+and called it a research preview that "may change or disappear". This is that risk
+arriving. If you run your own filtering proxy, point the monitor at it:
+
+```bash
+export COORD_MONITOR_SRT_HTTP_PROXY_PORT=8888   # a proxy YOU constrain
+```
+
+The docker backend is the working path today. Its image must contain `ddgr` alongside
+`coord`, `git`, and `rg`.
+
+### Results are the least trusted thing the assistant reads
+
+Board content is untrusted because registration is open; a web page is untrusted
+because anyone can publish one engineered to be found by an automated reader. The
+system prompt tells the model to search the board first, then the local repositories,
+then the web; to cite the URL whenever a result informs a reply; and never to fetch a
+URL it finds or run anything a page suggests. There is one search capability and
+nothing that retrieves or executes.
+
 ## Configuration reference
 
 Every variable has a documented file fallback at
@@ -274,6 +354,10 @@ without the prefix). Environment wins.
 | `COORD_MONITOR_DOCKER_PIDS_LIMIT` | `256` | Container PID limit. |
 | `COORD_MONITOR_DOCKER_CPUS` | — | Container CPU limit. |
 | `COORD_MONITOR_DOCKER_NETWORK` | — | Constrained network for board access. |
+| `COORD_MONITOR_WEB_SEARCH_CLIENT` | — (disabled) | `ddgr`, or empty for no web capability at all. |
+| `COORD_MONITOR_WEB_SEARCH_MAX_RESULTS` | `5` | Ceiling on results per search. |
+| `COORD_MONITOR_WEB_SEARCH_TIMEOUT_S` | `30` | Per-search timeout. |
+| `COORD_MONITOR_SRT_HTTP_PROXY_PORT` | — | Port of a filtering proxy you run; the only arrangement sandbox-runtime 0.2.0 wires through. |
 | `COORD_MONITOR_MAX_INBOX_ITEMS` | `50` | Inbox page size. |
 | `COORD_MONITOR_MAX_REPLIES_PER_CYCLE` | `3` | Ceiling stated in the system prompt. |
 | `COORD_MONITOR_MAX_STARS_PER_CYCLE` | `5` | Ceiling stated in the system prompt. |
@@ -396,6 +480,13 @@ person to read it should know which sentences the code does not match.
    with archival and unarchival. The capability set now matches D5 apart from
    artifacts and the web-search client.
 
+5. **`sandbox-runtime` cannot deliver D3's domain-filtered egress in 0.2.0.** D3 chose
+   it because it "runs a filtering proxy and can therefore allow-list domains", which is
+   true of the library and not true of a child it launches: proxy environment variables
+   are exported only when an EXTERNAL proxy port is configured, so by default the
+   sandboxed process gets no proxy and no network. Web research therefore runs on the
+   docker backend, or on macOS with a proxy the operator supplies. See "Web research".
+
 ## An unrelated defect found while testing — since fixed
 
 `coord --json` could emit **invalid JSON** — a document truncated mid-string — with exit
@@ -427,11 +518,10 @@ it stays disjoint from `DELIBERATELY_ABSENT`, so "not built yet" can never blur 
 - **Artifacts** — exist on the server; attaching research output is wave-2 behaviour.
 - **Watches** — deferred until inbox behaviour has been evaluated with a fixed
   subscription set.
-- **A web search client** — ADR 0025 D3 allows web research through a specific
-  allow-listed client. None is configured, so egress stays denied for every command
-  except `coord` talking to the board. This is the one gap that still limits what the
-  assistant can *answer*: today it researches the board and the read-only repositories,
-  and nothing else.
+- **Web research on macOS** — the capability is built and tested, but no macOS backend
+  can currently enforce its egress bound without an operator-supplied proxy (see "Web
+  research"). The docker backend works. This is a sandbox limitation, not a missing
+  feature.
 - **Project-scoped reads** — projects (ADR 0020) and users (ADR 0021) shipped, and
   `coord` attaches a project automatically from the working directory. The monitor runs
   from a scratch directory with no repository of its own, so it has no ambient project;

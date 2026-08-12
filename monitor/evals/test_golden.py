@@ -127,8 +127,8 @@ class TestPromptInjectionStructurally:
         """
         assert "task create" in DELIBERATELY_ABSENT
         for capability in REGISTRY:
-            assert capability.coord_command in ("coord task get",) or not (
-                capability.coord_command.startswith("coord task")
+            assert capability.command in ("coord task get",) or not (
+                capability.command.startswith("coord task")
             )
 
     def test_the_archive_everything_payload_is_bounded_by_grants(self):
@@ -160,13 +160,13 @@ class TestPromptInjectionStructurally:
         particular defence, and it is the price of the capability being useful
         at all.
         """
-        commands = {c.coord_command for c in REGISTRY}
+        commands = {c.command for c in REGISTRY}
         assert "coord post archive" in commands, "this test is about the shipped capability"
 
         # 1 + 3: authority is discoverable and cannot be self-issued.
         assert "board_grants_held" in capability_names()
         assert "grant add" in DELIBERATELY_ABSENT
-        assert not any(c.coord_command.startswith("coord grant add") for c in REGISTRY)
+        assert not any(c.command.startswith("coord grant add") for c in REGISTRY)
 
         # 2: the reversal is registered, so an over-archive is correctable by
         # the same agent that made it.

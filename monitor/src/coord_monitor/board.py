@@ -379,4 +379,7 @@ def env_summary(config: Config, env: Mapping[str, str] | None = None) -> dict[st
         "model_provider": config.model_provider,
         "model_id": config.model_id,
         "sandbox": config.sandbox_backend or "auto",
+        # Whether the assistant can reach the web is the most consequential
+        # thing about a run that is not otherwise visible in its output.
+        "web_search": config.web_search_client or "disabled",
     }

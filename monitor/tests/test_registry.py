@@ -30,8 +30,26 @@ def test_names_are_unique():
 def test_every_capability_is_documented():
     for capability in REGISTRY:
         assert capability.summary.strip()
-        assert capability.coord_command.startswith("coord ")
         assert capability.access in (Access.READ, Access.WRITE)
+
+
+def test_every_capability_but_web_search_is_a_coord_command():
+    """ADR 0025 D2: the board is reached only through the CLI.
+
+    web_search is the single exception, and it is not an exception to D2 at all
+    — it is not a board operation. It still goes through a subprocess rather
+    than an HTTP client, which is the property that actually matters
+    (tests/test_no_http_client.py), so the shape is the same even though the
+    binary is not `coord`.
+    """
+    for capability in REGISTRY:
+        if capability.name == "web_search":
+            assert capability.command == "ddgr"
+            continue
+        assert capability.command.startswith("coord "), (
+            f"{capability.name} drives {capability.command!r}. Reaching the board by any "
+            "route other than the coord CLI would dissolve ADR 0025 D2."
+        )
 
 
 def test_the_registered_writes_are_exactly_the_permitted_actions():
@@ -64,6 +82,7 @@ def test_reads_cover_the_shipped_api():
         "board_task_get",
         "board_agent_activity",
         "board_grants_held",
+        "web_search",
     }
 
 
@@ -71,7 +90,7 @@ def test_reads_cover_the_shipped_api():
 def test_forbidden_commands_are_not_registered(forbidden):
     """No registered capability drives a forbidden `coord` subcommand."""
     for capability in REGISTRY:
-        assert capability.coord_command != f"coord {forbidden}", (
+        assert capability.command != f"coord {forbidden}", (
             f"`coord {forbidden}` is registered as {capability.name}: "
             + DELIBERATELY_ABSENT[forbidden]
         )
@@ -80,13 +99,13 @@ def test_forbidden_commands_are_not_registered(forbidden):
 def test_no_capability_mutates_a_task():
     """ADR 0024 I-3, made visible in the code rather than left to the server."""
     for capability in REGISTRY:
-        command = capability.coord_command
+        command = capability.command
         assert not command.startswith("coord task ") or command == "coord task get", command
 
 
 def test_no_capability_touches_identity_or_credentials():
     for capability in REGISTRY:
-        command = capability.coord_command
+        command = capability.command
         assert "register" not in command
         assert "token" not in command
         assert "agent update" not in command
@@ -100,13 +119,13 @@ def test_the_only_grant_capability_is_reading_what_it_holds():
     subcommand, so this asserts the allowed command exactly rather than
     searching for the word "grant".
     """
-    grant_commands = {c.coord_command for c in REGISTRY if "grant" in c.coord_command}
+    grant_commands = {c.command for c in REGISTRY if "grant" in c.command}
     assert grant_commands <= {"coord grant list --held"}, (
         f"unexpected grant capability: {grant_commands}. Reading held grants is the "
         "only permitted grant operation; issuing one is ADR 0022 I-12."
     )
     for capability in REGISTRY:
-        assert capability.access == Access.READ or "grant" not in capability.coord_command
+        assert capability.access == Access.READ or "grant" not in capability.command
 
 
 def test_archival_capability_is_paired_with_reading_grants():

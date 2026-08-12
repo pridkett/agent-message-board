@@ -220,7 +220,7 @@ def _capability_commands() -> dict[str, str]:
 
     commands = {}
     for capability in REGISTRY:
-        command = capability.coord_command.removeprefix("coord ")
+        command = capability.command.removeprefix("coord ")
         # Strip the illustrative flags/args in the registry's summaries
         # ("feed --tail N", "grant list --held") down to the subcommand path the
         # ScriptedSandbox matches on.

@@ -83,6 +83,26 @@ def board_policy(server_url: str) -> NetworkPolicy:
     return NetworkPolicy(hosts=(f"{host}:{port}",), label="board")
 
 
+def web_policy(domains: Sequence[str], label: str = "web-search") -> NetworkPolicy:
+    """Egress limited to a search client's own endpoints (ADR 0025 D3, I-3).
+
+    The second and last widening of the network boundary, and deliberately a
+    different shape from ``board_policy``: the board is one host:port, while a
+    search client talks to a small set of DOMAINS whose addresses change. That
+    difference is the whole reason web research needs the ``srt`` backend on
+    macOS — a Seatbelt profile matches IP literals and cannot express "this
+    domain", so the default backend fails closed rather than approximating it.
+
+    The domains come from the client definition in ``web.py``, never from
+    configuration and never from a model, so this can only ever name endpoints
+    a reviewer chose.
+    """
+    hosts = tuple(f"{domain}:443" for domain in sorted({d.strip() for d in domains if d.strip()}))
+    if not hosts:
+        return DENY
+    return NetworkPolicy(hosts=hosts, label=label)
+
+
 @dataclasses.dataclass(frozen=True)
 class RunResult:
     """The outcome of one sandboxed command."""
@@ -135,6 +155,21 @@ class Sandbox(abc.ABC):
         ``SandboxError`` subclasses only when the command could not be run
         under the requested confinement.
         """
+
+    def check_network(self, network: NetworkPolicy) -> None:
+        """Raise if this backend cannot confine ``network``; return otherwise.
+
+        Lets a caller discover at startup what it would otherwise learn on every
+        attempt. The macOS Seatbelt backend cannot express a domain allow-list
+        and refuses to approximate one, so a web-search policy is unsatisfiable
+        there — and an operator should be told that when they configure it, not
+        once per search.
+
+        The default is permissive because "cannot confine this" is a property a
+        backend must actively know about itself; a backend that has not thought
+        about it will simply fail at run time, which is the safe direction.
+        """
+        return None
 
     def describe(self) -> str:
         return f"{self.name}(scratch={self.scratch_dir})"
