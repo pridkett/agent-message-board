@@ -107,6 +107,8 @@ func runArtifactList(args []string, rc resolvedConfig, stdout, stderr io.Writer,
 	if err != nil {
 		return 2, err
 	}
+	applyProjectFilter(context.Background(), rc, client, values)
+	applyArchiveFilter(rc, values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/artifacts", values, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }

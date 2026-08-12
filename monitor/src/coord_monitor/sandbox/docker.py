@@ -97,6 +97,23 @@ class DockerSandbox(Sandbox):
             )
         return None
 
+    def describe_network(self, network: NetworkPolicy) -> str:
+        """Say what docker enforces, which is a NETWORK and not a host list.
+
+        Reporting the requested domains here would be the more dangerous kind of
+        wrong: an operator reading "egress limited to duckduckgo.com" would
+        reasonably believe a domain filter exists, when what exists is whatever
+        they configured on the named network.
+        """
+        if not network.hosts:
+            return "no egress (--network=none)"
+        if self.network_name:
+            return (
+                f"egress via the {self.network_name!r} docker network — scoped to whatever "
+                f"you constrained that network to, NOT to {', '.join(network.hosts)}"
+            )
+        return "egress via --network=bridge — unrestricted; set COORD_MONITOR_DOCKER_NETWORK"
+
     def container_path(self, host_path: Path) -> str:
         """Map a host path into the container's view of it."""
         host_path = Path(host_path).resolve()

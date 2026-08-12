@@ -183,6 +183,13 @@ func runPostList(args []string, rc resolvedConfig, stdout, stderr io.Writer, cli
 	if err != nil {
 		return 2, err
 	}
+	// Both are GLOBAL flags, consumed by the global parser, so they never reach
+	// parsePostListFlags and have to be applied here — the same way runStream
+	// and runSearch do it. Omitting them made `--project` and
+	// `--include-archived` silently no-ops on the list commands, which the CLI
+	// contract (§2 globals) and ADR 0020 D6 both promise they are not.
+	applyProjectFilter(context.Background(), rc, client, values)
+	applyArchiveFilter(rc, values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/posts", values, nil, rc.Profile.Token, "")
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 }

@@ -304,6 +304,12 @@ needs a backend that can bound egress to domains, and not every backend can.**
 | `srt` / `srt` (sandbox-runtime 0.2.0) | **unavailable** without an external proxy port — and so is the BOARD; see below |
 | `docker` | works, once `COORD_MONITOR_DOCKER_NETWORK` names a network you have constrained |
 
+Note what "works" means for docker: it scopes egress to a NETWORK, not to a host list,
+so `describe()` says exactly that rather than repeating the domains back —
+`web search: ddgr (egress via the 'coord-web' docker network — scoped to whatever you
+constrained that network to, NOT to duckduckgo.com:443, ...)`. Reporting the requested
+domains there would tell you a domain filter exists when it does not.
+
 In every case the failure is *unavailable*, never *unconfined*, and it is reported
 once at startup rather than as an empty result set on every search:
 
@@ -372,7 +378,7 @@ without the prefix). Environment wins.
 | `COORD_MONITOR_WEB_SEARCH_CLIENT` | — (disabled) | `ddgr`, or empty for no web capability at all. |
 | `COORD_MONITOR_WEB_SEARCH_MAX_RESULTS` | `5` | Ceiling on results per search. |
 | `COORD_MONITOR_WEB_SEARCH_TIMEOUT_S` | `30` | Per-search timeout. |
-| `COORD_MONITOR_SRT_HTTP_PROXY_PORT` | — | Port of a filtering proxy you run; the only arrangement sandbox-runtime 0.2.0 wires through. |
+| `COORD_MONITOR_SRT_HTTP_PROXY_PORT` | — | TCP port (1-65535) of a filtering proxy you run; the only arrangement sandbox-runtime 0.2.0 wires through. |
 | `COORD_MONITOR_MAX_INBOX_ITEMS` | `50` | Inbox page size. |
 | `COORD_MONITOR_MAX_REPLIES_PER_CYCLE` | `3` | Ceiling stated in the system prompt. |
 | `COORD_MONITOR_MAX_STARS_PER_CYCLE` | `5` | Ceiling stated in the system prompt. |

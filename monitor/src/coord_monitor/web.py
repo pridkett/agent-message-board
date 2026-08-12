@@ -169,7 +169,12 @@ class WebSearch:
             return "web search: disabled (no client configured; egress stays denied)"
         if self.unavailable:
             return f"web search: CONFIGURED BUT UNAVAILABLE - {self.unavailable}"
-        return f"web search: {self.client.name} -> {', '.join(self.client.domains)}"
+        # Ask the backend what it enforces rather than restating what we asked
+        # for. Printing the requested domain list under a backend that can only
+        # scope by network would tell an operator a domain filter exists when it
+        # does not, which is worse than saying nothing.
+        bound = self.sandbox.describe_network(web_policy(self.client.domains))
+        return f"web search: {self.client.name} ({bound})"
 
     def search(self, query: str, count: int | None = None) -> list[dict[str, str]]:
         """Run one search and return normalized results.

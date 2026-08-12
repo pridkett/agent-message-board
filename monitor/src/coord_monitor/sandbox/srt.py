@@ -62,13 +62,27 @@ _WRITABLE_DEVICES = (
 )
 
 
-def _external_proxy_port() -> str:
-    """Port of a filtering proxy the operator runs, or empty.
+def _external_proxy_port() -> int | None:
+    """Port of a filtering proxy the operator runs, or None.
 
     The one arrangement sandbox-runtime 0.2.0 wires up end to end (see
     SeatbeltSandbox._check_srt_can_route).
+
+    Validated here rather than at the point of use: an unparseable value used to
+    reach ``int()`` while building the settings file and surface as a bare
+    ValueError from inside the sandbox layer, which reads as an internal error
+    rather than as the configuration mistake it is.
     """
-    return os.environ.get("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "").strip()
+    raw = os.environ.get("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or not (1 <= int(raw) <= 65535):
+        raise SandboxUnavailableError(
+            f"COORD_MONITOR_SRT_HTTP_PROXY_PORT={raw!r} is not a TCP port. "
+            "Set it to the port number of a filtering proxy you run (1-65535), or unset "
+            "it to leave web research unavailable under this backend."
+        )
+    return int(raw)
 
 
 def _sb_string(value: str) -> str:
@@ -220,8 +234,10 @@ class SeatbeltSandbox(Sandbox):
         """
         if not network.hosts:
             return
-        external_proxy = os.environ.get("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "").strip()
-        if external_proxy:
+        # Via the validated helper, so a malformed port is reported here — at
+        # preflight, naming the variable — rather than as a ValueError from
+        # inside the settings builder on the first command that needs egress.
+        if _external_proxy_port() is not None:
             return
         raise SandboxCapabilityError(
             f"COORD_MONITOR_SANDBOX_SRT_IMPL=srt cannot give a sandboxed command egress to "
@@ -311,8 +327,8 @@ class SeatbeltSandbox(Sandbox):
                 # Naming an external proxy port is what makes 0.2.0 export
                 # HTTP_PROXY to the child at all; see _check_srt_can_route.
                 **(
-                    {"http_proxy_port": int(_external_proxy_port())}
-                    if network.hosts and _external_proxy_port()
+                    {"http_proxy_port": proxy_port}
+                    if network.hosts and (proxy_port := _external_proxy_port())
                     else {}
                 ),
             },

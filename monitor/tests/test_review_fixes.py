@@ -174,3 +174,75 @@ def test_srt_impl_accepts_egress_when_an_external_proxy_is_named(monkeypatch, tm
     monkeypatch.setenv("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "8888")
     sandbox = SeatbeltSandbox(scratch_dir=tmp_path / "s")
     sandbox.check_network(web_policy(("duckduckgo.com",)))
+
+
+# --- describe() must report the bound that is enforced, not the one asked for
+
+
+def test_docker_describe_does_not_claim_a_domain_filter(tmp_path):
+    """Saying "egress limited to duckduckgo.com" under docker would tell an
+    operator a domain filter exists when what exists is whatever they
+    constrained the named network to. That is the dangerous direction to be
+    wrong in, so the backend describes its own bound.
+    """
+    from coord_monitor.web import SEARCH_CLIENTS, WebSearch
+
+    policy = web_policy(SEARCH_CLIENTS["ddgr"].domains)
+
+    named = DockerSandbox(
+        scratch_dir=tmp_path / "s", image="img", network_name="coord-web", write_roots=()
+    )
+    described = named.describe_network(policy)
+    assert "coord-web" in described
+    assert "NOT to" in described, described
+
+    config = Config(
+        model_provider="a", model_id="b", scratch_dir=tmp_path / "s", web_search_client="ddgr"
+    )
+    searcher = WebSearch(config, named)
+    assert searcher.enabled
+    summary = searcher.describe()
+    assert "coord-web" in summary
+    # The bare domain list, with nothing qualifying it, is what must not appear.
+    assert "web search: ddgr (egress limited to" not in summary
+
+
+def test_a_backend_that_really_bounds_hosts_still_says_so(tmp_path):
+    """The counterpart: don't make every backend vague to fix one that is."""
+    from coord_monitor.sandbox.base import Sandbox
+
+    class HostBounded(Sandbox):
+        name = "hostbounded"
+
+        def run(self, argv, **kwargs):  # pragma: no cover - not exercised
+            raise NotImplementedError
+
+    sandbox = HostBounded(scratch_dir=tmp_path / "s")
+    described = sandbox.describe_network(web_policy(("duckduckgo.com",)))
+    assert described == "egress limited to duckduckgo.com:443"
+    assert sandbox.describe_network(NetworkPolicy()) == "no egress"
+
+
+# --- an invalid proxy port is a configuration error, not a ValueError -------
+
+
+def test_invalid_srt_proxy_port_is_reported_as_configuration(monkeypatch, tmp_path):
+    import platform as _platform
+
+    if _platform.system() != "Darwin":
+        pytest.skip("the srt backend is macOS-only")
+
+    from coord_monitor.sandbox.base import SandboxUnavailableError
+    from coord_monitor.sandbox.srt import SeatbeltSandbox
+
+    monkeypatch.setenv("COORD_MONITOR_SANDBOX_SRT_IMPL", "srt")
+    sandbox = SeatbeltSandbox(scratch_dir=tmp_path / "s")
+
+    for bad in ("banana", "0", "70000", "-1", "80.5"):
+        monkeypatch.setenv("COORD_MONITOR_SRT_HTTP_PROXY_PORT", bad)
+        with pytest.raises(SandboxUnavailableError) as exc:
+            sandbox.check_network(web_policy(("duckduckgo.com",)))
+        assert "COORD_MONITOR_SRT_HTTP_PROXY_PORT" in str(exc.value), bad
+
+    monkeypatch.setenv("COORD_MONITOR_SRT_HTTP_PROXY_PORT", "8888")
+    sandbox.check_network(web_policy(("duckduckgo.com",)))

@@ -171,5 +171,18 @@ class Sandbox(abc.ABC):
         """
         return None
 
+    def describe_network(self, network: NetworkPolicy) -> str:
+        """Describe the bound this backend ACTUALLY enforces for ``network``.
+
+        Separate from ``check_network`` because "can I confine this at all" and
+        "what does confining it mean here" are different questions, and only the
+        second is safe to print to an operator. A backend that scopes egress by
+        network rather than by host must not let a caller report the requested
+        host list as though it were enforced.
+        """
+        if not network.hosts:
+            return "no egress"
+        return "egress limited to " + ", ".join(network.hosts)
+
     def describe(self) -> str:
         return f"{self.name}(scratch={self.scratch_dir})"
