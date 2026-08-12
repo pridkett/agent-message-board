@@ -170,6 +170,66 @@ does not fix those. Everything else — including the `max_tokens` gap above —
 cycle that backs off and retries, on the assumption it might be the board or the provider
 having a bad minute (ADR 0025 D4).
 
+#### Sending a custom `User-Agent` to the model provider
+
+Some deployments need the monitor's *model* traffic to be attributable: an egress proxy
+that allow-lists by `User-Agent`, a shared gateway that meters per client, or a provider
+dashboard where "which of my jobs was that?" has to have an answer.
+
+`MODEL_PARAMS` already carries this — no new setting. Because whatever is in it becomes
+keyword arguments to the provider's constructor, the provider's own client-argument
+keyword is the way in, and **the shape is the provider's business, not this package's** —
+exactly as credentials are.
+
+| provider | `MODEL_PARAMS` fragment | effect |
+| --- | --- | --- |
+| `anthropic` | `{"client_args": {"default_headers": {"User-Agent": "…"}}}` | replaces the SDK's |
+| `openai` | `{"client_args": {"default_headers": {"User-Agent": "…"}}}` | replaces the SDK's |
+| `litellm` | `{"client_args": {"extra_headers": {"User-Agent": "…"}}}` | replaces the SDK's |
+| `gemini` | `{"client_args": {"http_options": {"headers": {"User-Agent": "…"}}}}` | **added alongside** the SDK's — see below |
+| `ollama` | — | **not possible** — see below |
+| `bedrock` | — | **not expressible here** — see below |
+
+Anthropic, together with the `max_tokens` that provider also requires:
+
+```bash
+export COORD_MONITOR_MODEL_PARAMS='{"max_tokens": 4096, "client_args": {"default_headers": {"User-Agent": "coord-monitor/1.0 (+https://example.invalid)"}}}'
+```
+
+OpenAI, and therefore any OpenAI-compatible gateway reached through `OPENAI_BASE_URL`:
+
+```bash
+export COORD_MONITOR_MODEL_PARAMS='{"client_args": {"default_headers": {"User-Agent": "coord-monitor/1.0"}}}'
+```
+
+Setting the header does not disturb authentication. The SDKs merge custom headers with
+their own at request-build time, so `x-api-key` / `Authorization` and `anthropic-version`
+are still sent; only the `User-Agent` changes.
+
+Three providers do not behave, and it is worth knowing which before you rely on the header:
+
+- **`gemini` adds rather than replaces.** `google-genai` sets its own lowercase
+  `user-agent` as well as honoring yours, so both go on the wire as separate header
+  lines and the receiver sees `coord-monitor/1.0, google-genai-sdk/…`. Good enough for
+  attribution, wrong if something upstream matches the header exactly.
+- **`ollama` cannot be overridden at all.** `ollama-python` builds its header dict with
+  its own `User-Agent` written *after* the caller's, so it always wins — and note its
+  keyword is `ollama_client_args`, not `client_args`. If you need the header on an Ollama
+  endpoint, reach it through `litellm` or as an OpenAI-compatible `base_url` instead.
+- **`bedrock` takes no `client_args`.** It wants `boto_client_config`, which is a
+  `botocore.config.Config` *object* — not something a JSON environment variable can
+  express. Botocore's `user_agent_extra` is the real mechanism there, and reaching it
+  needs code rather than configuration.
+
+The remaining providers in `models.py` (`mistral`, `writer`, `llamaapi`, `sagemaker`)
+follow the same `client_args` → SDK-constructor path; the header keyword is whatever
+their SDK calls it.
+
+These shapes belong to the SDKs and **nothing in this package pins them** — the same
+ADR 0025 D6 caveat that applies to every constructor passthrough, so re-check after a
+provider upgrade. Verified against `strands-agents` 1.51.0 with `anthropic` 0.121.0,
+`openai` 2.54.0, `google-genai` 2.17.0, `ollama` 0.6.2, and `litellm` 1.96.2.
+
 ### 4. Point it at repositories to read
 
 ```bash
