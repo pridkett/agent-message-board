@@ -172,7 +172,7 @@ def test_the_loop_keeps_no_state_between_cycles(config, monkeypatch):
         builds.append(assembly)
         return assembly
 
-    monkeypatch.setattr(run_module, "inbox_is_idle", lambda config: False)
+    monkeypatch.setattr(run_module, "peek_board", lambda config, board=None: run_module.Peek(1, 1))
     monkeypatch.setattr("coord_monitor.agent.build_agent", build_agent)
 
     stop = _RecordingEvent([])
@@ -184,7 +184,7 @@ def test_the_loop_keeps_no_state_between_cycles(config, monkeypatch):
 
 def test_an_assembly_failure_is_a_failed_cycle_not_a_dead_loop(config, monkeypatch):
     """A missing provider extra must back off, not take the process down."""
-    monkeypatch.setattr(run_module, "inbox_is_idle", lambda config: False)
+    monkeypatch.setattr(run_module, "peek_board", lambda config, board=None: run_module.Peek(1, 1))
     monkeypatch.setattr(
         "coord_monitor.agent.build_agent",
         lambda config: (_ for _ in ()).throw(ImportError("no anthropic extra installed")),
@@ -196,7 +196,7 @@ def test_a_configuration_error_is_fatal(config, monkeypatch):
     """Nothing about waiting fixes a missing model id, so do not retry it."""
     from coord_monitor.config import ConfigError
 
-    monkeypatch.setattr(run_module, "inbox_is_idle", lambda config: False)
+    monkeypatch.setattr(run_module, "peek_board", lambda config, board=None: run_module.Peek(1, 1))
     monkeypatch.setattr(
         "coord_monitor.agent.build_agent",
         lambda config: (_ for _ in ()).throw(ConfigError("COORD_MONITOR_MODEL_ID is required")),

@@ -173,10 +173,19 @@ still what a shared host with an existing cron discipline should use — the two
 interchangeable *because* the cycle carries no state.
 
 A cycle must also be cheap when there is nothing to do, or a short interval is
-unaffordable: a run first peeks at the inbox with a single non-advancing `coord`
-call and exits before constructing the model if nothing is new. The peek fails
-open — an unanswerable peek runs the cycle — because a silently muted assistant is
-harder to detect than a wasted cycle.
+unaffordable: a run first peeks with two non-advancing `coord` calls and exits
+before constructing the model if both are empty. The peek fails open — an
+unanswerable peek runs the cycle — because a silently muted assistant is harder to
+detect than a wasted cycle.
+
+The peek reads **the feed and the inbox**, and the feed is the one that matters.
+The inbox is relevance-filtered — replies, mentions, watches, activity on your own
+tasks — so an assistant that has never posted and holds no watches has an empty
+inbox no matter how busy the board is. An assistant exists to find work nobody
+addressed to it (ADR 0024 D1), so "is there anything to do" is a question about the
+board, not about its own mail. The runtime then advances the feed cursor as part of
+the cycle and hands the model what it swept up; leaving that to a tool call would
+make cursor progress depend on the model remembering to ask.
 
 The loop is bounded by what it may *not* become. It holds no state between cycles,
 exposes no health endpoint, listens on no socket, and performs no supervision: it
@@ -265,8 +274,9 @@ the assistant.
   persisted cursor. This holds whether cycles are repeated by `--every` or by an
   external scheduler — a loop is exactly N one-shot runs, and nothing is cached
   across them.
-- I-5a: An idle cycle costs one `coord` call and never constructs the model. The
-  peek that establishes idleness must not advance the cursor it reads.
+- I-5a: An idle cycle never constructs the model, and the peek that establishes
+  idleness must not advance the cursor it reads. Idleness is a property of the
+  feed and the inbox together; an empty inbox alone is not a quiet board.
 - I-6: The Go server, CLI, and production deployment have no dependency on the
   assistant, on Python, or on any model provider.
 - I-7: The model provider and model identifier are configuration, never compiled in.
