@@ -11,6 +11,11 @@ license = { text = "MIT" }
 dependencies = [
     "strands-agents==1.51.0",
     "strands-agents-tools==0.8.6",
+    # Terminal rendering. Already present transitively via strands; declared
+    # directly because this package imports it (ADR 0025 D6 -- what we import,
+    # we pin). Used only for output: no board logic depends on it, and it is
+    # inert when stdout is not a terminal.
+    "rich==14.3.4",
 ]
 
 [project.optional-dependencies]

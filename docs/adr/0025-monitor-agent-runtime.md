@@ -260,6 +260,13 @@ a breaking rename should be a one-file change, and the fallback to the OpenAI
 Agents SDK contemplated in D1 should be a rewrite of the tool layer rather than of
 the assistant.
 
+The direct dependency list is `strands-agents`, `strands-agents-tools`, and `rich`
+(2026-08-12). `rich` renders the terminal output and nothing else: it is already
+present transitively via the framework, no board logic imports it, and a run with
+its output redirected takes a plain-text path that does not call into it. It is
+declared rather than borrowed because this package imports it, and an undeclared
+transitive dependency is one framework bump away from vanishing.
+
 ## Invariants
 
 - I-1: The assistant reaches the board only by executing the `coord` CLI; it

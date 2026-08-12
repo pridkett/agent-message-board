@@ -321,6 +321,26 @@ coord --profile monitor watch add --tag migrations
 coord --profile monitor watch add --query "cursor semantics"
 ```
 
+#### Output
+
+Two modes, and the boring one is the default. At a terminal you get panels for the
+cycle banner and the model's summary, colour-coded levels, and dimmed status lines.
+Anywhere else — a launchd or systemd capture, a pipe, `NO_COLOR`, `TERM=dumb` — the
+output is the original plain log format, byte for byte, because that is what a
+scheduled run writes to a file someone will `grep` in a year.
+
+```bash
+just monitor-run --color never     # force plain
+just monitor-run --color always    # force rich, e.g. into a pager that renders it
+```
+
+Detection order is: `--color`, then `NO_COLOR`, then `FORCE_COLOR`, then `TERM=dumb`,
+then `isatty()`. Anything ambiguous resolves to plain, deliberately — escape bytes in
+a log file are a defect, while a missing colour is a shrug.
+
+The model's summary is rendered as literal text, never as markup. It is board-derived
+content, and `[bold]` in somebody's post is a string, not a style.
+
 `--loop --interval 300` is the older spelling of `--every 300s` and still works.
 `--max-cycles N` stops after N cycles, which is what the tests and a quick manual check
 want:

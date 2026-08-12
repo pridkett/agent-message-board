@@ -18,12 +18,11 @@ What the loop does owe its supervisor: exit promptly and cleanly on a signal,
 never stampede a shared board, and back off when cycles are failing.
 
 Either way a cycle must be cheap when there is nothing to do, or a five-minute
-interval would spend a model call every five minutes to discover an empty
-inbox (ADR 0025 I-5a). So a cycle first *peeks* — one
-``coord`` call, no model — and exits before the model is ever constructed if
-nothing is new. The peek uses ``--no-save`` deliberately: reading the inbox
-with ``--since-last`` advances the cursor, and a peek that consumed the items
-the cycle is about to read would be worse than no peek at all.
+interval would spend a model call every five minutes to discover a quiet board
+(ADR 0025 I-5a). So a cycle first *peeks* at the feed and the inbox — two
+``coord`` calls, no model — and exits before the model is ever constructed if
+both are empty. The peek uses ``--no-save`` deliberately: a saving read would
+advance the cursor and consume the very items the cycle is about to act on.
 """
 
 from __future__ import annotations
@@ -42,6 +41,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .config import Config, ConfigError
+from .console import configure_logging, format_duration, log_status, print_banner, print_summary
 from .sandbox.base import SandboxError
 
 LOGGER = logging.getLogger("coord_monitor")
@@ -104,12 +104,8 @@ and say in your summary that the feed was unreadable.
 """
 
 
-def _configure_logging(verbose: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)-7s %(name)s %(message)s",
-        stream=sys.stderr,
-    )
+# Whether this run is being watched by a person. Set once, in main().
+COLOR = False
 
 
 def dry_run_cycle(config: Config) -> int:
@@ -327,9 +323,11 @@ def run_cycle(config: Config, *, dry_run: bool = False, skip_if_idle: bool = Tru
     if skip_if_idle:
         peek = peek_board(config, board)
         if peek.idle:
-            LOGGER.info("nothing new (%s); skipping without invoking the model", peek.describe())
+            log_status(
+                LOGGER, f"quiet — {peek.describe()}, no model call", tone="quiet", color=COLOR
+            )
             return 0
-        LOGGER.info("something to do (%s); running a full cycle", peek.describe())
+        log_status(LOGGER, f"work to do — {peek.describe()}", tone="busy", color=COLOR)
 
     digest = consume_feed(config, board)
 
@@ -353,13 +351,16 @@ def run_cycle(config: Config, *, dry_run: bool = False, skip_if_idle: bool = Tru
         LOGGER.exception("could not assemble the agent: %s", exc)
         return 1
 
-    LOGGER.info(
-        "cycle start sandbox=%s model=%s/%s server=%s tools=%d",
-        assembly.sandbox.describe(),
-        config.model_provider,
-        config.model_id,
-        config.server_url,
-        len(assembly.tool_names),
+    print_banner(
+        "cycle",
+        {
+            "board": config.server_url,
+            "project": config.project or "(board-wide)",
+            "model": f"{config.model_provider}/{config.model_id}",
+            "sandbox": assembly.sandbox.describe(),
+            "tools": len(assembly.tool_names),
+        },
+        color=COLOR,
     )
 
     try:
@@ -374,8 +375,8 @@ def run_cycle(config: Config, *, dry_run: bool = False, skip_if_idle: bool = Tru
         LOGGER.exception("cycle failed: %s", exc)
         return 1
 
-    LOGGER.info("cycle complete in %.1fs", time.monotonic() - started)
-    print(str(result))
+    elapsed = format_duration(time.monotonic() - started)
+    print_summary(f"what it did ({elapsed})", str(result), color=COLOR)
     return 0
 
 
@@ -448,12 +449,16 @@ def run_loop(
     stop = stop if stop is not None else threading.Event()
     run_one = cycle if cycle is not None else run_cycle
 
-    LOGGER.info(
-        "loop start interval=%.0fs jitter=%.0f%% max_backoff=%.0fs max_cycles=%s",
-        policy.interval_s,
-        policy.jitter * 100,
-        policy.max_backoff_s,
-        policy.max_cycles if policy.max_cycles is not None else "unbounded",
+    print_banner(
+        "coord-monitor",
+        {
+            "every": format_duration(policy.interval_s),
+            "jitter": f"up to {policy.jitter * 100:.0f}%",
+            "backoff": f"to {format_duration(policy.max_backoff_s)}",
+            "cycles": policy.max_cycles if policy.max_cycles is not None else "until stopped",
+            "stop": "Ctrl-C (finishes the current cycle)",
+        },
+        color=COLOR,
     )
 
     cycles = 0
@@ -475,10 +480,21 @@ def run_loop(
 
         delay = policy.delay_after(failures, rand=rand)
         if failures:
-            LOGGER.info("backing off %.0fs after %d consecutive failures", delay, failures)
+            LOGGER.warning(
+                "backing off %s after %d consecutive failure(s)",
+                format_duration(delay),
+                failures,
+            )
+        else:
+            log_status(
+                LOGGER,
+                f"cycle {cycles} done · next in {format_duration(delay)}",
+                tone="quiet",
+                color=COLOR,
+            )
         stop.wait(delay)
 
-    LOGGER.info("loop stopped after %d cycle(s)", cycles)
+    LOGGER.info("stopped after %d cycle(s)", cycles)
     return 0
 
 
@@ -512,6 +528,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Debug logging.")
+    parser.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help=(
+            "Colour and layout for a terminal (default: auto -- on only at a TTY, and "
+            "never when NO_COLOR is set, so scheduled runs keep plain log files)."
+        ),
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     run_cmd = sub.add_parser("run", help="Perform a single cycle and exit.")
@@ -585,8 +610,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global COLOR
     args = build_parser().parse_args(argv)
-    _configure_logging(args.verbose)
+    COLOR = configure_logging(args.verbose, mode=args.color)
 
     if args.command == "capabilities":
         # Deliberately does not need configuration: reviewing the capability
