@@ -221,7 +221,17 @@ docker run --rm --read-only --network=none --user=65534:65534
   --cap-drop=ALL --security-opt=no-new-privileges
   --tmpfs=/tmp:rw,noexec,nosuid --volume <scratch>:/scratch:rw
   --volume <read-root>:/mnt/<name>:ro
+  --volume <coord-config-dir>:<same path>:rw
+  --volume <coord-cursor-dir>:<same path>:rw
 ```
+
+`coord`'s two state directories — profiles under `$XDG_CONFIG_HOME/coord`, cursors under
+`$XDG_STATE_HOME/coord` — are mounted at their **own absolute paths**, not under
+`/scratch`. That is load-bearing rather than arbitrary: the CLI is told where to find its
+profile by `HOME`, `XDG_CONFIG_HOME`, and `--config`, and those are host paths. Mounting
+the state elsewhere meant the CLI looked at a path that did not exist in the container and
+every authenticated board call failed. Mounting at the identical path makes every host
+path the caller passes valid inside, with no translation anywhere.
 
 This is deliberately not the framework's own `DockerSandbox`, which `docker exec`s into
 an already-running container whose confinement is whatever the operator happened to
@@ -291,7 +301,7 @@ needs a backend that can bound egress to domains, and not every backend can.**
 | Backend | Web research |
 |---|---|
 | `srt` / `seatbelt` (macOS default) | **unavailable.** A Seatbelt profile matches IP literals and cannot express a domain, so it refuses rather than approximating |
-| `srt` / `srt` (sandbox-runtime 0.2.0) | **unavailable** without an external proxy port — see below |
+| `srt` / `srt` (sandbox-runtime 0.2.0) | **unavailable** without an external proxy port — and so is the BOARD; see below |
 | `docker` | works, once `COORD_MONITOR_DOCKER_NETWORK` names a network you have constrained |
 
 In every case the failure is *unavailable*, never *unconfined*, and it is reported
@@ -309,9 +319,14 @@ macOS profile computes `has_network = False`, so the child has no proxy to talk 
 no direct network either. Every request fails DNS resolution while `ddgr` still exits 0
 with an empty list. Verified against the installed package, not inferred.
 
-ADR 0025 D3 named `sandbox-runtime` as the macOS backend for exactly this capability
-and called it a research preview that "may change or disappear". This is that risk
-arriving. If you run your own filtering proxy, point the monitor at it:
+This is not limited to web research: verified against a running board, `coord whoami`
+under this implementation exits 6 because the CLI cannot reach even a loopback server. The
+implementation ADR 0025 D3 names for "a board server that is not on loopback, or web
+research" currently supports neither, so it now refuses any command needing egress with a
+reason rather than failing as an opaque `coord` timeout.
+
+ADR 0025 D3 called `sandbox-runtime` a research preview that "may change or disappear".
+This is that risk arriving. If you run your own filtering proxy, point the monitor at it:
 
 ```bash
 export COORD_MONITOR_SRT_HTTP_PROXY_PORT=8888   # a proxy YOU constrain

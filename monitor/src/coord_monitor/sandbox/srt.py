@@ -192,7 +192,13 @@ class SeatbeltSandbox(Sandbox):
         return None
 
     def _check_srt_can_route(self, network: NetworkPolicy) -> None:
-        """sandbox-runtime 0.2.0 cannot give a child filtered egress on its own.
+        """sandbox-runtime 0.2.0 cannot give a child ANY egress on its own.
+
+        This applies to every network policy, not only web research. Verified
+        against a running board: `coord whoami` under this implementation exits
+        6 (unavailable) because the CLI cannot reach even a loopback server. So
+        the implementation ADR 0025 D3 names for "a board server that is not on
+        loopback, or web research" currently supports neither.
 
         Verified against the installed package rather than inferred: its runner
         starts HTTP and SOCKS proxies on ephemeral ports, but
@@ -218,12 +224,14 @@ class SeatbeltSandbox(Sandbox):
         if external_proxy:
             return
         raise SandboxCapabilityError(
-            "sandbox-runtime 0.2.0 does not hand a sandboxed child the proxy it starts: "
-            "it only exports HTTP_PROXY when an EXTERNAL proxy port is configured, so the "
-            "child gets no egress and requests fail DNS resolution while the client still "
-            "exits 0 with no results. Set COORD_MONITOR_SRT_HTTP_PROXY_PORT to the port of "
-            "a filtering proxy you run, or use the docker backend, whose network scoping "
-            "does work."
+            f"COORD_MONITOR_SANDBOX_SRT_IMPL=srt cannot give a sandboxed command egress to "
+            f"{', '.join(network.hosts)}. sandbox-runtime 0.2.0 does not hand the child the "
+            "proxy it starts: it exports HTTP_PROXY only when an EXTERNAL proxy port is "
+            "configured, so the child gets no proxy and no direct network, and requests fail "
+            "DNS resolution. This affects board calls as much as web research. Either set "
+            "COORD_MONITOR_SRT_HTTP_PROXY_PORT to a filtering proxy you run, or unset "
+            "COORD_MONITOR_SANDBOX_SRT_IMPL to use the built-in Seatbelt implementation "
+            "(which reaches a loopback board fine, but cannot allow-list domains)."
         )
 
     def run(
@@ -237,6 +245,12 @@ class SeatbeltSandbox(Sandbox):
     ) -> RunResult:
         impl = os.environ.get("COORD_MONITOR_SANDBOX_SRT_IMPL", "seatbelt").strip().lower()
         if impl == "srt":
+            # Refuse at the point of use, not just at startup preflight. Board
+            # calls never go through check_network, so without this a command
+            # needing egress fails as an opaque exit 6 from `coord` — which
+            # looks like the server is down rather than like the sandbox never
+            # gave the process a network.
+            self._check_srt_can_route(network)
             return self._run_srt(argv, cwd=cwd, timeout=timeout, network=network, env=env)
         if impl != "seatbelt":
             raise SandboxUnavailableError(

@@ -171,8 +171,66 @@ def _check_ddgr(argv: Sequence[str]) -> None:
         )
 
 
+# Global git options that consume the NEXT argv element. Without knowing these,
+# the subcommand cannot be located: in `git -C /repo log`, the first positional
+# is `/repo`, so the check would refuse a legitimate read as `git /repo`.
+_GIT_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {"-C", "--git-dir", "--work-tree", "--namespace"}
+)
+
+# Global git options allowed to appear before the subcommand. An allow-list,
+# because two of the ones NOT here are execution primitives:
+#
+#   -c <name>=<value>   sets config for this invocation, and `-c alias.x='!sh …'`
+#                       makes `git x` run a shell command. Reading a repository
+#                       never needs it.
+#   --exec-path=<path>  relocates the directory git runs its helper binaries
+#                       from, which is arbitrary execution with a git wrapper.
+#
+# `git config` writes are refused separately below; this is about the flags that
+# precede the subcommand.
+_GIT_GLOBAL_ALLOWED_FLAGS: frozenset[str] = frozenset(
+    {
+        "-C",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--no-pager",
+        "-P",
+        "--literal-pathspecs",
+        "--no-replace-objects",
+        "--bare",
+        "--version",
+        "--help",
+    }
+)
+
+
+def _git_subcommand(argv: Sequence[str]) -> str | None:
+    """Return the subcommand, skipping global flags and their values."""
+    index = 1
+    while index < len(argv):
+        item = argv[index]
+        if not item.startswith("-"):
+            return item
+        name = item.split("=", 1)[0]
+        if name not in _GIT_GLOBAL_ALLOWED_FLAGS:
+            raise CommandNotAllowedError(
+                f"Refused: `git {name}` is not an allowed global git option. "
+                "`-c` can define an alias that runs a shell command and `--exec-path` "
+                "relocates the binaries git executes, so global options are allow-listed: "
+                + ", ".join(sorted(_GIT_GLOBAL_ALLOWED_FLAGS))
+                + "."
+            )
+        # `-C /repo` consumes its value; `--git-dir=/repo` carries it inline.
+        if name in _GIT_GLOBAL_VALUE_FLAGS and "=" not in item:
+            index += 1
+        index += 1
+    return None
+
+
 def _check_git(argv: Sequence[str]) -> None:
-    subcommand = next((a for a in argv[1:] if not a.startswith("-")), None)
+    subcommand = _git_subcommand(argv)
     if subcommand is None:
         # Bare `git` / `git --version`: harmless.
         return

@@ -102,6 +102,11 @@ class DockerSandbox(Sandbox):
         host_path = Path(host_path).resolve()
         if host_path == self.scratch_dir or self.scratch_dir in host_path.parents:
             return str(Path(CONTAINER_SCRATCH) / host_path.relative_to(self.scratch_dir))
+        # Write roots are mounted at their own absolute paths (see
+        # build_docker_argv), so they map to themselves.
+        for root in self.write_roots:
+            if host_path == root or root in host_path.parents:
+                return str(host_path)
         for root in self.read_roots:
             if host_path == root or root in host_path.parents:
                 return str(Path(CONTAINER_READ_ROOT) / root.name / host_path.relative_to(root))
@@ -147,8 +152,18 @@ class DockerSandbox(Sandbox):
         # A --read-only container still needs somewhere to put temporary files.
         run.append("--tmpfs=/tmp:rw,noexec,nosuid,size=64m")
         run.append(f"--volume={self.scratch_dir}:{CONTAINER_SCRATCH}:rw")
+        # Write roots are `coord`'s config and cursor directories, and they are
+        # mounted at their OWN absolute paths rather than under /scratch.
+        #
+        # That is not a cosmetic choice. The CLI is told where to find its
+        # profile by HOME / XDG_CONFIG_HOME / --config, and those are host
+        # paths (board.py builds a minimal env from the host's). Mounting the
+        # state at /scratch/<name> meant the CLI looked for its profile at a
+        # path that did not exist in the container and every authenticated
+        # board call failed. Mounting at the identical path makes every host
+        # path the caller passes valid inside, with no translation anywhere.
         for root in self.write_roots:
-            run.append(f"--volume={root}:{CONTAINER_SCRATCH}/{root.name}:rw")
+            run.append(f"--volume={root}:{root}:rw")
         for root in self.read_roots:
             run.append(f"--volume={root}:{CONTAINER_READ_ROOT}/{root.name}:ro")
 

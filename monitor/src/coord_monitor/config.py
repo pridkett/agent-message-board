@@ -119,6 +119,21 @@ class Config:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
         return Path(base) / "coord"
 
+    @property
+    def coord_cursor_dir(self) -> Path:
+        """Where ``coord`` persists stream cursors — a DIFFERENT directory.
+
+        The CLI splits these: profiles live under ``$XDG_CONFIG_HOME/coord``
+        while cursors live under ``$XDG_STATE_HOME/coord`` (see
+        ``defaultStatePath`` in cmd/coord/main.go). Treating the config
+        directory as "where coord keeps its state" left the cursor directory
+        outside every sandbox's write roots, so ``inbox --since-last`` could not
+        persist its position — and ADR 0025 I-5 puts ALL between-run state in
+        that cursor, so the assistant would re-read the same inbox forever.
+        """
+        base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+        return Path(base) / "coord"
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
         env = os.environ if env is None else env

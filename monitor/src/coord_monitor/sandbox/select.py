@@ -42,9 +42,12 @@ def build_sandbox(config: Config) -> Sandbox:
         )
 
     scratch = config.resolved_scratch_dir
-    # `coord` persists its stream cursors under its config directory, and
-    # ADR 0025 I-5 keeps all between-run state there, so it must be writable.
-    write_roots = (config.coord_state_dir,)
+    # Both of `coord`'s state directories must be writable, and they are two
+    # different places: profiles under $XDG_CONFIG_HOME/coord, cursors under
+    # $XDG_STATE_HOME/coord. Only the first used to be listed, which left
+    # `inbox --since-last` unable to save its position — the one piece of state
+    # ADR 0025 I-5 says a run may carry.
+    write_roots = (config.coord_state_dir, config.coord_cursor_dir)
 
     if backend == "srt":
         return SeatbeltSandbox(
