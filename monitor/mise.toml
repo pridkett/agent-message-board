@@ -12,5 +12,5 @@
 # Run `mise install` in this directory once, then `just monitor-install`.
 
 [tools]
-python = "3.12"
+python = "3.13"
 uv = "0.12"
