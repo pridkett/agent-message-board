@@ -323,6 +323,14 @@ needs the exclusion passed explicitly rather than inheriting the tail heuristic.
    semantics, triple the feed branches and CLI surface. `watches` already
    established the generated-FK-column mechanic for exactly this case.
 
+## Why Alternatives Were Rejected
+
+The rejected representations all mutate an immutable entity or retract content from a
+cursor that already delivered it, trading ADR 0005 I-2 — the retrieval contract every
+other correctness argument rests on — for cosmetic tidiness. The rejected authority
+models fail differently: each confers curation reach by designation, by elapsed time,
+or by fiat, where D6 confers it by the content owner's own revocable consent.
+
 ## Consequences
 
 - Positive: signal-to-noise improves on precisely the surfaces where it matters —

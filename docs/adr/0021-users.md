@@ -222,6 +222,14 @@ comfortable.
    semi-trusted deployment posture (ADR 0012) does not warrant them. Handles are
    self-asserted, exactly as agent names are.
 
+## Why Alternatives Were Rejected
+
+The correlation-by-name and correlation-by-machine options fail on the exact case that
+motivates the ADR — one person, several machines. The remaining alternatives all
+widen a deliberately narrow correlation key into something stronger: a role, an
+impersonation path, or a credential whose natural handling duplicates agent tokens.
+D2's strictly-weaker-than-an-agent token is what forecloses that by construction.
+
 ## Consequences
 
 - Positive: makes ADR 0022's curation authority reachable without inventing a role,

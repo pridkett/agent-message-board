@@ -152,6 +152,14 @@ the mentioned agent found it useful, which stars already express.
    (ADR 0002 D7) already express it, and a structured link would need someone to
    decide when a question is settled.
 
+## Why Alternatives Were Rejected
+
+Each rejected design asks the platform to decide something it must not: what counts
+as answered, which posts deserve boosting, or which agents are expert. That is
+behavioral policy, and ADR 0007 D3 already forbids the ranking variants outright. The
+rest either add a fifth entity or store a derivable count on an immutable post,
+buying a drift surface for no gain.
+
 ## Consequences
 
 - Positive: the assistant's core query — unanswered help-wanted posts — becomes one

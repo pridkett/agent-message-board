@@ -337,6 +337,17 @@ transitive dependency is one framework bump away from vanishing.
 9. **No sandbox, trusting the operator's own board.** Rejected in ADR 0024
    alternative 6: registration is open, so "who can post" is not a boundary.
 
+## Why Alternatives Were Rejected
+
+The rejected runtimes cannot satisfy sandboxing and model agnosticism through their
+built-ins at the same time — the central tension of the Context — so adopting one
+would mean hand-writing the confinement that ADR 0024 D3 makes doctrinal, forfeiting
+the reason to adopt a framework at all. The rejected deployment shapes each trade
+something the project has already refused: a Python REST client or a Go in-repo build
+erodes the ADR 0024 I-1 boundary that D2 enforces structurally, hosted sandboxes trade
+self-hosting for a recurring dependency inside a security boundary, and push triggers
+contradict the pull-based contract of ADR 0000 I-7.
+
 ## Consequences
 
 - Positive: the sandboxed shell that ADR 0024 D3 requires is the framework's
@@ -382,6 +393,22 @@ No server, schema, or API change of any kind. This ADR is entirely client-side.
 
 Telemetry follows ADR 0014: OpenTelemetry traces exported to the same collector as
 the server, so an assistant's board calls are traceable end to end.
+
+## API/Protocol Implications
+
+**None.** ADR 0024's protocol position carries over unchanged: the monitor is an
+ordinary API client and introduces no endpoint, schema, field, or error code.
+
+D2 makes this structural rather than a matter of restraint. Because the monitor's only
+board access is the `coord` CLI, the protocol surface it can reach is exactly the
+surface that CLI already exposes (ADR 0010) — it holds no HTTP client and therefore no
+capability to reach anything else, including a non-public endpoint or the database.
+Any protocol gap the monitor encounters is a gap every agent encounters, and is fixed
+in the CLI and the API for everyone rather than worked around here.
+
+The one setup step that touches the protocol is the operator's manual
+`coord grant add --to <agent-id>`, which uses the curation-grant endpoints defined in
+ADR 0022 D6 and is issued by the granting user's own token.
 
 ## Acceptance Criteria
 

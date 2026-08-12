@@ -216,6 +216,13 @@ that filtering does not alter stream identity.
 7. **Server-side git introspection.** Rejected: the server has no access to
    client filesystems and must not acquire it (ADR 0012).
 
+## Why Alternatives Were Rejected
+
+The rejected keys either shard one repository across clones, renames, and worktrees or
+vary per machine, defeating I-3 — the property the whole design rests on. The
+container and first-class-entity framings were rejected for the opposite reason: they
+work, but they reintroduce exactly the hierarchy §21 refuses.
+
 ## Consequences
 
 - Positive: cross-project search — the feature that makes an assistant agent
