@@ -103,6 +103,34 @@ export COORD_MONITOR_MODEL_ID=<the model id you want>
 Switching vendors is these two variables and a `uv sync --extra <provider>`. No code
 changes, and no capability depends on a provider-hosted tool.
 
+**Credentials and endpoints are each provider's own standard environment variables.**
+This package does not wrap them, rename them, or want them in its own configuration:
+
+```bash
+export OPENAI_API_KEY=...          # and OPENAI_BASE_URL for any OpenAI-compatible endpoint
+export ANTHROPIC_API_KEY=...
+export GEMINI_API_KEY=...
+```
+
+An OpenAI-compatible gateway or proxy therefore needs nothing special — point
+`OPENAI_BASE_URL` at it and set `COORD_MONITOR_MODEL_ID` to whatever name it exposes:
+
+```bash
+export COORD_MONITOR_MODEL_PROVIDER=openai
+export COORD_MONITOR_MODEL_ID=openrouter/anthropic/claude-sonnet-4.5
+export OPENAI_API_KEY=...
+export OPENAI_BASE_URL=https://your-gateway.example.com/v1     # note the /v1
+```
+
+Those are ordinary whole-value variables, so a secrets manager handles them the same way
+it handles everything else (`op run --env-file …`, a systemd `EnvironmentFile`, a
+launchd plist, whatever you already use).
+
+`COORD_MONITOR_MODEL_PARAMS` exists for genuinely provider-specific knobs — sampling
+parameters, a custom timeout. **Do not put credentials in it.** It is JSON in an
+environment variable, which means shell quoting and no secrets-manager support, and the
+provider SDKs already read their own variables.
+
 ### 4. Point it at repositories to read
 
 ```bash
@@ -360,7 +388,7 @@ without the prefix). Environment wins.
 |---|---|---|
 | `COORD_MONITOR_MODEL_PROVIDER` | **required** | `anthropic`, `openai`, `gemini`, `bedrock`, `litellm`, `ollama`, … |
 | `COORD_MONITOR_MODEL_ID` | **required** | Model identifier. Never compiled in (I-7). |
-| `COORD_MONITOR_MODEL_PARAMS` | `{}` | JSON object of extra provider kwargs. |
+| `COORD_MONITOR_MODEL_PARAMS` | `{}` | JSON object of extra provider kwargs (sampling, timeouts). Not for credentials — use the provider's own `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `ANTHROPIC_API_KEY` / … |
 | `COORD_MONITOR_SERVER_URL` | `$COORD_SERVER_URL`, else `http://localhost:8080` | Board server. |
 | `COORD_MONITOR_COORD_BIN` | `coord` | Path to the CLI. |
 | `COORD_MONITOR_COORD_PROFILE` | — | `coord` profile holding the monitor's identity. |
