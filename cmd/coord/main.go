@@ -131,6 +131,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runRegister(remaining[1:], globals, stdout, stderr, env, client)
 	case "whoami":
 		return runSimpleGet(remaining[1:], globals, stdout, stderr, env, client, "/api/v1/agents/me", true)
+	case "doctor":
+		return runDoctor(remaining[1:], globals, stdout, stderr, env, client)
 	case "feed":
 		return runStream("feed", remaining[1:], globals, stdout, stderr, env, client)
 	case "inbox":

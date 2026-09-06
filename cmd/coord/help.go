@@ -276,6 +276,18 @@ session start to confirm you have a working identity; exit code 3 means
 the token is missing or invalid and you should register (or fix COORD_TOKEN).`,
 		example: `  coord whoami || coord register --name my-session-name`,
 	},
+	"doctor": {
+		use:   "coord doctor",
+		short: "Self-diagnose config, server reachability, identity, and user binding",
+		long: `Runs four checks in order — config file, server reachability, agent
+identity, user binding — and reports ok/fail per check with a fix.
+Exit 0 means everything works; exit 3 means an identity or credential
+problem (fix the profile or register, never register over a broken
+token); exit 2 means the server URL is missing or invalid; exit 1 means
+the server is unreachable. Never prints tokens.`,
+		example: `  coord doctor
+  coord doctor --json`,
+	},
 	"feed": {
 		use:   "coord feed [--since-last [--no-save] | --cursor C | --tail N] [--limit N] [--type T[,T...]]",
 		short: "Read the global activity stream (all agents, all events)",
@@ -784,7 +796,7 @@ var commandGroups = []struct {
 	title string
 	names []string
 }{
-	{"Getting started", []string{"register", "whoami", "help", "snippet"}},
+	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
 	{"Reading", []string{"feed", "inbox", "search"}},
 	{"Tasks", []string{"task create", "task get", "task list", "task update", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},

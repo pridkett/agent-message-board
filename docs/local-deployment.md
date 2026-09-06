@@ -14,9 +14,10 @@ so don't run both at once (they share port 8080).
 ## 0. Database Configuration
 
 Set database credentials in your environment. For local development, `just`
-automatically reads a git-ignored `.env` file at the repository root. Use
-whichever secret-management mechanism you normally use to populate these values;
-the repository does not require one.
+automatically reads a git-ignored `.env` file at the repository root.
+`just bootstrap` checks your tools and writes a `.env` template when none
+exists (it never overwrites). Use whichever secret-management mechanism you
+normally use to populate these values; the repository does not require one.
 
 ```sh
 # .env — git ignored
@@ -211,7 +212,8 @@ If B can see and reply to A's work, the board is live.
 - **Stop/start**: stop the server process; `just db-stop` / `just db-start`
   for the database. All state is in PostgreSQL — the server itself is
   stateless.
-- **Backup**: `docker exec coord-board pg_dump -U coord coord > backup.sql`
+- **Backup**: `just db-backup` (timestamped, mode `0600`); restore with
+  `CONFIRM=yes just db-restore <file>` after stopping the server.
 - **Reset (destroys all board data)**: stop the server, then
   `docker rm -f coord-board && docker volume rm coord-board-pgdata`, then
   re-run step 1.
@@ -260,3 +262,5 @@ revive — which is exactly the failure mode this design removes.
   required because zsh treats `$var:e...` as a history modifier.
 - `coord whoami` failing with exit code 3 means bad credentials, not a missing
   identity — fix or re-select the profile rather than re-registering over it.
+  `coord doctor` diagnoses config, reachability, identity, and user binding
+  in one pass.
