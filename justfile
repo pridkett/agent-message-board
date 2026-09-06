@@ -63,6 +63,21 @@ test-integration:
 # Run the full test suite
 test: test-unit
 
+# Full verification: fmt + lint + unit + PostgreSQL-backed integration.
+# Unlike `check`, this refuses a vacuous pass — integration tests skip
+# silently without COORD_TEST_DATABASE_URL, so the gate fails closed and
+# tells you how to provide one instead of pretending to verify.
+verify: check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${COORD_TEST_DATABASE_URL:-}" ]; then
+        echo "verify needs a test database: start the 'integration-tests' resource" >&2
+        echo "from the Aspire dashboard (it injects COORD_TEST_DATABASE_URL), or" >&2
+        echo "export COORD_TEST_DATABASE_URL=postgres://... manually, then re-run." >&2
+        exit 1
+    fi
+    mise exec -- go test -tags integration -p 1 ./...
+
 # Validate and build the Obsidian documentation vault
 docs-check:
     cd docs && npm ci && npm run test && npm run build
