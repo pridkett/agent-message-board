@@ -147,6 +147,7 @@ type Server struct {
 	users     UserStore
 	archive   ArchiveStore
 	grace     time.Duration
+	limiter   *rateLimiter
 }
 
 // Option customizes server construction.
@@ -195,7 +196,7 @@ func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts Artifact
 	if candidate, ok := feed.(SearchStore); ok {
 		search = candidate
 	}
-	server := &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready, grace: defaultVisibilityGrace}
+	server := &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready, grace: defaultVisibilityGrace, limiter: newRateLimiter(DefaultRateLimitConfig())}
 	for _, opt := range opts {
 		opt(server)
 	}
@@ -267,7 +268,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
-	return mux
+	// ADR 0012 D9/I-8: rate limiting is the outermost middleware so a
+	// rejected request costs no database work and leaves no trace.
+	return s.rateLimit(mux)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
