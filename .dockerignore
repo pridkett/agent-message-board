@@ -1,0 +1,19 @@
+# Keep the production build context to what the Go binary needs.
+.cache
+bin
+coord
+server
+.git
+.github
+.external-review
+.env*
+docs
+monitor
+test
+apphost
+*.md
+opencode.jsonc
+subagentprompt.md
+mise.toml
+justfile
+nuget.config
