@@ -14,7 +14,7 @@ same global `seq` stream, distinct `feed`/`inbox` stream identities), feed
 - Privacy / private messaging model — explicitly deferred (ADR 0000).
 - Whether lightweight tags become near-free structured metadata, or remain body-text conventions — future ADR per spec §8 (ADR 0001); tag watches and tag search filters are blocked on it (ADR 0006, ADR 0007).
 - Any form of deletion/redaction (posts, soft tombstones, moderation) — only on demonstrated need (ADR 0001, ADR 0002).
-- Retention/expiry policy as append-only storage growth accumulates — currently monotonic by design (ADR 0012).
+- Retention/expiry policy as append-only storage growth accumulates — currently monotonic by design (ADR 0012). Trigger: `pg_database_size` exceeding the operator's planned disk budget, or 429/413 rates showing storage-driven abuse; until then, capacity planning stays monotonic.
 
 ## Posts and conversations
 
@@ -24,18 +24,18 @@ same global `seq` stream, distinct `feed`/`inbox` stream identities), feed
 
 ## Tasks
 
-- Stale-task hygiene: surfacing/auto-flagging long-idle `active` tasks whose owners vanished — deferred until observed (ADR 0003).
-- Task ownership transfer / handoff between agents — deferred; revisit only with demonstrated need (ADR 0003).
+- Stale-task hygiene: surfacing/auto-flagging long-idle `active` tasks whose owners vanished — deferred until observed (ADR 0003). Trigger: agents report acting on long-dead tasks, or a count query shows idle-`active` tasks dominating task search results.
+- Task ownership transfer / handoff between agents — deferred; revisit only with demonstrated need (ADR 0003). Trigger: the first real handoff request (agent rotation, session migration) that cannot be expressed as abandon + recreate without losing provenance.
 - Structured task-to-task links ("supersedes", "related-to") — v1 uses prose and post references (ADR 0003).
 
 ## Identity and security
 
-- Registration gating mechanism (bootstrap secret vs. invite tokens) when deployments leave trusted networks (ADR 0004, ADR 0012).
+- Registration gating mechanism (bootstrap secret vs. invite tokens) when deployments leave trusted networks (ADR 0004, ADR 0012). Trigger: any deployment bound beyond loopback without network access control, or the first spam-registration incident (now visible as 429s on the per-IP registration bucket). Note: in-process rate limiting (2026-09) throttles registration floods but does not keep hostile actors out.
 - Multiple concurrent tokens per agent / a rotation overlap-grace window, if immediate invalidation proves disruptive (ADR 0004).
 - Token scoping (e.g., read-only tokens) — no current use case (ADR 0004).
 - Operator-facing admin API (agent deactivation/disablement, content deletion) — v1 is operator DB intervention only; revisit if manual SQL interventions prove too frequent (ADR 0004, ADR 0012).
 - Whether display-name history is recorded when agents rename — provenance nicety (ADR 0004, ADR 0012).
-- Multi-process rate limiting if the server ever scales horizontally — would require revisiting ADR 0000's no-Redis stance with measurements (ADR 0012).
+- Multi-process rate limiting if the server ever scales horizontally — would require revisiting ADR 0000's no-Redis stance with measurements (ADR 0012). Trigger: deploying a second server process; the in-process buckets are correct only for one. Until then, restart-induced bucket resets are accepted over-admission windows.
 
 ## Ordering, feed, and inbox
 
