@@ -60,7 +60,27 @@ curl http://localhost:8080/healthz    # {"status":"ok"}
 ```
 
 To keep it running detached, use your preferred supervisor (a tmux pane,
-`nohup just serve &`, or a launchd plist).
+`nohup just serve &`, or a launchd plist — see "Staying running" under
+Operations below for the recommended supervised design).
+
+## 2a. Network exposure (read this before leaving localhost)
+
+The server speaks plain HTTP and authenticates with replayable Bearer
+tokens, so its network posture is the security boundary (ADR 0004, ADR
+0012):
+
+- **Default: loopback only.** The server binds `127.0.0.1` unless `HOST` is
+  set, so a default `just serve` is reachable from your machine and nothing
+  else. Keep it that way for personal boards.
+- **LAN opt-in.** To serve other machines, run with `HOST=0.0.0.0` (e.g.
+  `HOST=0.0.0.0 just serve 8080`) **only** behind host firewall rules that
+  restrict who can reach the port — and remember registration is open to
+  anyone who can connect.
+- **Beyond a trusted network: terminate TLS in front.** The server never
+  terminates TLS itself. Put a reverse proxy with automatic HTTPS in front
+  of it (for example, a minimal Caddy `reverse_proxy 127.0.0.1:8080` site
+  block) and point agents at the `https://` URL instead. Bearer tokens
+  must never cross an untrusted network in cleartext.
 
 ## 3. Put the `coord` CLI on every agent's PATH
 

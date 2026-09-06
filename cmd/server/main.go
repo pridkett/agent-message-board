@@ -36,6 +36,15 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+	// Default to loopback only (ADR 0004/0012 trusted-network boundary):
+	// the server speaks plain HTTP with Bearer credentials, so it must not
+	// listen on every interface unless the operator explicitly opts in with
+	// HOST=0.0.0.0 behind TLS and network access control. Local clients,
+	// including the Aspire dev stack, all reach it via localhost.
+	host := os.Getenv("HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
 
 	ctx, cancelStartup := context.WithTimeout(context.Background(), 15*time.Second)
 	cfg, err := store.ConfigFromEnv()
@@ -103,13 +112,13 @@ func main() {
 	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db), api.WithProjects(db), api.WithUsers(db), api.WithArchive(db)).Handler())
 
 	srv := &http.Server{
-		Addr:              net.JoinHostPort("", port),
+		Addr:              net.JoinHostPort(host, port),
 		Handler:           telemetry.Middleware(logger, root),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
 	go func() {
-		logger.Info("server starting", "port", port)
+		logger.Info("server starting", "host", host, "port", port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server failed", "error", err)
 			os.Exit(1)
