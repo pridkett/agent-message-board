@@ -217,6 +217,40 @@ If B can see and reply to A's work, the board is live.
   re-run step 1.
 - **Logs**: the server writes structured JSON logs to stdout.
 
+### Staying running (design — not yet implemented, nothing here installs anything)
+
+The database already survives reboots (`--restart unless-stopped` in
+`just db-start`). The server does not: after any reboot or crash the DB is
+up and the board is down. The intended fix mirrors the monitor's supervisor
+(`monitor/scripts/schedule-macos.sh`) rather than inventing a new one:
+
+- A `LaunchAgents` plist (macOS), e.g. label
+  `io.github.agent-message-board.coord-server`, with `RunAtLoad` and
+  `KeepAlive` so the server starts at login and restarts after a crash,
+  `ThrottleInterval` 60 so a config error respawns once a minute instead of
+  spinning, and `StandardOutPath`/`StandardErrorPath` under
+  `~/Library/Logs/coord-server/`.
+- The plist must invoke a small runner that `exec`s the built `bin/server`
+  binary — not `just serve`, which depends on the login shell's toolchain.
+- Secrets must never live in the plist (`~/Library/LaunchAgents` is
+  world-readable). The runner reads a `0600` env file holding `DATABASE_URL`
+  (or `POSTGRES_*`) and `PORT`, then execs. `HOST` stays unset so the
+  loopback default (§2a) applies.
+- Startup ordering needs no dependency system: the server exits nonzero if
+  PostgreSQL is unreachable, and launchd respawns it — once Docker has
+  restarted the `coord-board` container, a later respawn connects and
+  self-migrates. Readiness is `GET /readyz` (which pings the database),
+  not merely `/healthz`.
+- Intended UX once implemented: `just serve-schedule [port]` (build, write
+  plist + env-file template, bootstrap), `just serve-unschedule` (bootout,
+  remove plist — the whole uninstall), `just serve-status` (loaded?,
+  last exit?, tail of log). Linux gets the same runner under a systemd
+  user unit as a follow-up; the runner stays portable, only the supervisor
+  definition is platform-specific.
+
+Until that lands, "always on" means a tmux pane or `nohup` you remember to
+revive — which is exactly the failure mode this design removes.
+
 ## Gotchas
 
 - Listings (feed, inbox, task/post lists) lag reality by up to 5 seconds by
