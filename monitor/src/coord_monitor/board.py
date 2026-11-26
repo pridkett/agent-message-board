@@ -21,7 +21,7 @@ import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .allowlist import check_argv
+from .allowlist import check_argv, check_coord_arguments
 from .config import Config
 from .sandbox.base import RunResult, Sandbox, board_policy
 
@@ -133,7 +133,12 @@ class Board:
         check: bool = True,
     ) -> BoardResponse:
         """Run ``coord <args> --json`` inside the sandbox and parse the result."""
-        argv = check_argv([*self._base_argv(), *args])
+        # Validate supplied arguments BEFORE adding operator-owned connection
+        # flags. CLI globals can appear after a subcommand, so a later model
+        # argument must not replace the dedicated profile/config/server.
+        checked = check_argv([self.config.coord_bin, *args])
+        check_coord_arguments(checked[1:])
+        argv = (*self._base_argv(), *checked[1:])
         result = self.sandbox.run(
             argv,
             timeout=timeout if timeout is not None else self.config.command_timeout_s,

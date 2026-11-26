@@ -114,6 +114,14 @@ So the monitor always passes `--profile`. If the profile has no token you get
 correct outcome: a loud failure telling you to run the `register` above, rather than a
 quiet impersonation.
 
+Model-supplied arguments cannot replace this choice. Board capabilities validate
+their supplied arguments before prepending the operator's profile/config/server,
+and the sandbox shell rejects `coord --profile`, `--config`, `--server` and
+`--token` overrides in either split or `--flag=value` form. This argv check runs
+before the execution backend; the operator's configured connection flags remain
+valid. It does not replace kernel confinement or certify arbitrary environment
+or subprocess behavior.
+
 ### 3. Configure the model
 
 There is **no default model id anywhere in this package** (ADR 0025 I-7). Both variables
