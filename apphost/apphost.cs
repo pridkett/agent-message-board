@@ -17,8 +17,8 @@
 //                         COORD_TEST_DATABASE_URL injected by Aspire; start it
 //                         from the dashboard or `aspire resource start integration-tests`
 
-#:sdk Aspire.AppHost.Sdk@13.4.6
-#:package Aspire.Hosting.PostgreSQL@13.4.6
+#:sdk Aspire.AppHost.Sdk@13.5.4
+#:package Aspire.Hosting.PostgreSQL@13.5.4
 
 var builder = DistributedApplication.CreateBuilder(args);
 
