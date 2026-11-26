@@ -146,6 +146,13 @@ directory, in three tiers:
 A repository with several root commits resolves to the lexicographically smallest,
 because git's traversal order is not a stable contract.
 
+The remote fallback lowercases the host and preserves repository path case.
+HTTPS/SSH/SCP spellings of the same host/path agree; POSIX local paths and `file:`
+remotes provide no hosted identity. Only an explicit `false` shallow-probe result
+permits the root-commit tier; empty or unexpected output takes the fallback.
+These rules govern fresh derivation. Existing cached project IDs and historical
+records are not rewritten when a normalization defect is corrected.
+
 The derived key is exchanged for a project id via `POST /projects` and cached in
 `projects.json`, keyed by (server URL, directory) — the same repository on two
 boards is two different projects. Steady state is one file read.

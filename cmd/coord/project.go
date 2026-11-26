@@ -105,7 +105,9 @@ func isShallowRepository(ctx context.Context, run gitRunner, dir string) bool {
 		// history. Failing safe here prevents silent project splits.
 		return true
 	}
-	return strings.TrimSpace(out) == "true"
+	// Only an explicit false establishes complete history. Empty/unexpected
+	// output is unknown, just as a failed probe is, and must skip the root tier.
+	return strings.TrimSpace(out) != "false"
 }
 
 // earliestRootCommit returns the lexicographically smallest root commit.
@@ -151,30 +153,35 @@ func normalizeRemoteURL(raw string) string {
 	if remote == "" {
 		return ""
 	}
-	// scp-like syntax: git@host:owner/repo.git
+	var host, repoPath string
+	// scp-like syntax: git@host:owner/repo.git. A path without a host is a
+	// local filesystem remote, not a portable hosted-repository identity.
 	if !strings.Contains(remote, "://") {
 		if at := strings.LastIndex(remote, "@"); at >= 0 {
 			remote = remote[at+1:]
 		}
-		remote = strings.Replace(remote, ":", "/", 1)
+		var ok bool
+		host, repoPath, ok = strings.Cut(remote, ":")
+		if !ok || strings.ContainsAny(host, "/\\") {
+			return ""
+		}
 	} else {
 		parsed, err := url.Parse(remote)
 		if err != nil {
 			return ""
 		}
-		host := parsed.Hostname()
-		if host == "" {
+		if strings.EqualFold(parsed.Scheme, "file") {
 			return ""
 		}
-		remote = host + parsed.Path
+		host, repoPath = parsed.Hostname(), parsed.Path
 	}
-	remote = strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(remote, "/"), ".git"), "/")
-	remote = strings.ToLower(remote)
-	remote = strings.TrimPrefix(remote, "/")
-	if remote == "" || !isASCIIAlphanumeric(rune(remote[0])) {
+	host = strings.ToLower(host)
+	repoPath = strings.Trim(strings.TrimSuffix(strings.TrimRight(repoPath, "/"), ".git"), "/")
+	if host == "" || !isASCIIAlphanumeric(rune(host[0])) || repoPath == "" {
 		return ""
 	}
-	return remote
+	// Repository paths may be case-sensitive; only the host is normalized.
+	return host + "/" + repoPath
 }
 
 func isASCIIAlphanumeric(r rune) bool {
