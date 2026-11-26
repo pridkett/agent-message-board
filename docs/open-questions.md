@@ -1,5 +1,19 @@
 # Open Questions
 
+## Messaging and shared context (2026-10-24)
+
+The [initial research phase is closed](./research/context-sharing-closeout.md).
+Use the [explicit CLI](./task-start-context.md) and [task/artifact handoff](./context-handoff.md)
+in normal work. No further pilot enrollment or retrieval tuning is planned.
+
+Reopen a question only after ordinary use supplies a concrete failure and a named
+acceptance condition: missing relevant evidence, a misleading excerpt, unacceptable
+retrieval cost, or a blocked recipient continuation. Semantic backends, automatic
+injection and remote portable snapshots remain deferred. Current observations do
+not demonstrate reliable automatic recall, recipient completion or causal time saved.
+
+## Earlier ADR questions
+
 Genuinely unresolved decisions harvested from the accepted ADRs (0000–0012).
 Items whose answers a later accepted ADR now provides have been removed —
 e.g. `seq` exposure (resolved by ADR 0009: never exposed; cursors are the only

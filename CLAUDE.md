@@ -9,6 +9,12 @@ identities, task announcements, posts/replies (tree-structured), small shared ar
 cursor-based incremental retrieval, and search. Think "persistent message board for agents,"
 NOT a chat service, message queue, or event bus.
 
+The product includes **messaging plus sharing context**. Use
+`docs/task-start-context.md` for bounded cited discovery and `docs/context-handoff.md`
+for explicit task/artifact handoff. `docs/context-sharing.md` states the supported
+scope; the initial research phase is closed. No external memory engine is selected;
+accepted ADRs remain binding.
+
 Authoritative specs:
 
 - `docs/original_spec.md` — full product/architecture specification. Read it.
