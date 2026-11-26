@@ -16,3 +16,8 @@ __pycache__/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/node_modules/
+
+# Isolated discovery experiment; lockfile and review outputs are committed.
+experiments/discovery/node_modules/
+experiments/discovery/runtime/node_modules/
+experiments/discovery/.cache/

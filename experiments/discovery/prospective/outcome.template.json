@@ -1,0 +1,63 @@
+{
+  "format": "coord.context-pilot.outcome.draft.v1",
+  "record_status": "unfilled_template_not_an_observed_outcome",
+  "case_id": null,
+  "intake_file_reference": null,
+  "intake_file_sha256": null,
+  "enrolled_at": null,
+  "first_retrieval_attempt_at": null,
+  "ended_at": null,
+  "case_status": null,
+  "case_status_reason": null,
+  "attempts": [],
+  "attempt_entry_fields": [
+    "attempt_id", "policy", "trigger_reason", "trigger_recorded_at", "trigger_review_reference",
+    "attempt_started_at", "result_displayed_at", "intent_and_scope_unchanged",
+    "cli_version_and_executable_sha256", "effective_request_and_selection_reference",
+    "invocation_reference", "stdout_reference", "stderr_reference", "launch_error",
+    "exit_code", "bundle_status", "bundle_sha256", "elapsed_ms", "review_reference"
+  ],
+  "source_observations": [],
+  "source_observation_entry_fields": [
+    "canonical_source", "attempt_id", "role", "initially_known", "initial_classification",
+    "captured_at", "current_revalidation_at", "source_check_reference", "integrity_result",
+    "archive_state_at_capture", "archive_state_at_revalidation", "partial_excerpt",
+    "actual_use", "decision_or_action_reference", "later_classification", "misleading_effect",
+    "missing_qualifier_or_context", "uncertainty"
+  ],
+  "later_manual_investigation": [],
+  "work_result": {
+    "status": null,
+    "result_reference": null,
+    "acceptance_check_results": [],
+    "source_specific_benefit_judgment": null,
+    "unresolved_questions": []
+  },
+  "recipient": {
+    "attempted": null,
+    "packet_file_hash_manifest_reference": null,
+    "prior_task_exposure": null,
+    "pre_exposure_knowledge_record_reference": null,
+    "packet_first_displayed_at": null,
+    "additional_context_received_outside_packet": [],
+    "intake_understanding_before_action_reference": null,
+    "understanding_recorded_by_recipient": null,
+    "understanding_recorded_at": null,
+    "source_route_confirmation_reference": null,
+    "blocked_reason": null,
+    "actual_action_reference": null,
+    "first_action_at": null,
+    "acceptance_check_results": [],
+    "result": null,
+    "reconstruction_needed": [],
+    "reconstruction_elapsed_ms": null,
+    "measurement_method": null
+  },
+  "independent_audit": {
+    "reviewer": null,
+    "prior_exposure": null,
+    "review_reference": null,
+    "unsupported_claims_or_disagreements": []
+  },
+  "limitations": []
+}

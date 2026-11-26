@@ -86,6 +86,28 @@ docs-check:
 docs-dev:
     cd docs && npm ci && npm run dev
 
+# Optional local discovery comparison; no production service or hosted model.
+discovery-install:
+    mise exec -- npm ci --prefix experiments/discovery --omit=optional --no-audit --no-fund
+    mise exec -- npm ci --prefix experiments/discovery/runtime --no-audit --no-fund
+
+discovery-test:
+    cd experiments/discovery && mise exec -- npm test
+
+# Optional stdlib-only checks for the private relevance-evaluation runner.
+discovery-relevance-test:
+    python3 -m unittest discover -s experiments/discovery -p 'test_relevance_eval.py'
+
+# Private snapshot/semantic experiment checks; no live board or hosted model.
+discovery-private-test:
+    cd experiments/discovery && mise exec -- npm test
+    python3 -m unittest discover -s experiments/discovery -p 'test_freeze_private.py'
+    python3 -m unittest discover -s experiments/discovery -p 'test_handoff.py'
+
+discovery-bundles:
+    cd experiments/discovery && mise exec -- npm run run
+    cd experiments/discovery && mise exec -- npm run verify
+
 # Format Go code
 fmt:
     gofmt -w $(find cmd internal migrations -name '*.go' -print)

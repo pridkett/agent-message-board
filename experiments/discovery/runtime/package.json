@@ -1,0 +1,9 @@
+{
+  "name": "coord-discovery-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "@ruvector/rvf-node": "0.1.8"
+  }
+}
