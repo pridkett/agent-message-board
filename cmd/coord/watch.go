@@ -26,6 +26,11 @@ type watchRecord struct {
 	TargetText *string `json:"target_text"`
 }
 
+// The server caps an agent at 1,000 watches, normally five pages at limit 200.
+// Leave room for concurrent changes, but fail rather than scan indefinitely.
+// Cursors remain opaque: the bound does not inspect or compare their values.
+const watchRemovePageLimit = 10
+
 func runWatch(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	if len(args) == 0 {
 		return 2, errors.New("error: watch requires a subcommand")
@@ -119,18 +124,43 @@ func resolvePostWatchTarget(postID string, rc resolvedConfig, stdout, stderr io.
 
 func findWatchID(target watchTarget, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client) (*string, int, error) {
 	values := url.Values{"limit": []string{"200"}}
-	for {
+	for range watchRemovePageLimit {
 		status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/watches", values, nil, rc.Profile.Token, "")
 		if status < 200 || status > 299 {
 			return nil, handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
 		}
 		var page struct {
 			Items      []watchRecord `json:"items"`
-			NextCursor string        `json:"next_cursor"`
-			HasMore    bool          `json:"has_more"`
+			NextCursor *string       `json:"next_cursor"`
+			HasMore    *bool         `json:"has_more"`
 		}
 		if err := json.Unmarshal(response, &page); err != nil {
 			return nil, 1, fmt.Errorf("error: could not parse watch list response: %w", err)
+		}
+		if page.Items == nil || page.HasMore == nil || page.NextCursor == nil {
+			return nil, 1, errors.New("error: incomplete watch list response: items, has_more and next_cursor must be non-null")
+		}
+		if *page.HasMore && *page.NextCursor == "" {
+			return nil, 1, errors.New("error: incomplete watch list response: has_more requires a continuation cursor")
+		}
+		// Validate the entire page before selecting a match or declaring absence.
+		// A malformed record must not be silently skipped or become a DELETE path.
+		for _, watch := range page.Items {
+			if uuid.Validate(watch.ID) != nil {
+				return nil, 1, errors.New("error: malformed watch list response: invalid watch ID")
+			}
+			switch watch.TargetType {
+			case "task", "agent", "post":
+				if watch.TargetID == nil || uuid.Validate(*watch.TargetID) != nil || watch.TargetText != nil {
+					return nil, 1, errors.New("error: malformed watch list response: invalid entity target")
+				}
+			case "tag", "query":
+				if watch.TargetText == nil || strings.TrimSpace(*watch.TargetText) == "" || watch.TargetID != nil {
+					return nil, 1, errors.New("error: malformed watch list response: invalid text target")
+				}
+			default:
+				return nil, 1, errors.New("error: malformed watch list response: unknown target type")
+			}
 		}
 		for _, watch := range page.Items {
 			if watch.TargetType != target.Type {
@@ -146,11 +176,12 @@ func findWatchID(target watchTarget, rc resolvedConfig, stdout, stderr io.Writer
 				return &watch.ID, 0, nil
 			}
 		}
-		if !page.HasMore || page.NextCursor == "" {
+		if !*page.HasMore {
 			return nil, 0, nil
 		}
-		values.Set("cursor", page.NextCursor)
+		values.Set("cursor", *page.NextCursor)
 	}
+	return nil, 1, fmt.Errorf("error: watch removal scan exceeded %d list pages; absence is unconfirmed, retry the command", watchRemovePageLimit)
 }
 
 func parseWatchTarget(args []string) (watchTarget, error) {
@@ -168,6 +199,11 @@ func parseWatchTarget(args []string) (watchTarget, error) {
 	case "--tag", "--query":
 		if strings.TrimSpace(value) == "" {
 			return watchTarget{}, fmt.Errorf("error: %s requires a non-empty value", flag)
+		}
+		// ADR 0019: tags are stored lowercase, but queries are stored verbatim.
+		// Removal must resolve the same identity that creation stores.
+		if flag == "--tag" {
+			value = strings.ToLower(value)
 		}
 		return watchTarget{Type: strings.TrimPrefix(flag, "--"), Text: value}, nil
 	default:
