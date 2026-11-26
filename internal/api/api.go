@@ -506,6 +506,7 @@ type artifactResponse struct {
 	TaskID           *uuid.UUID          `json:"task_id"`
 	OriginPostID     *uuid.UUID          `json:"origin_post_id"`
 	ProjectID        *uuid.UUID          `json:"project_id"`
+	Archived         bool                `json:"archived"`
 	Metadata         json.RawMessage     `json:"metadata"`
 	CreatedAt        time.Time           `json:"created_at"`
 }
@@ -2004,6 +2005,7 @@ func artifactToResponse(artifact domain.Artifact, collection bool) artifactRespo
 		TaskID:        artifact.TaskID,
 		OriginPostID:  artifact.OriginPostID,
 		ProjectID:     artifact.ProjectID,
+		Archived:      artifact.Archived,
 		Metadata:      artifact.Metadata,
 		CreatedAt:     artifact.CreatedAt,
 	}

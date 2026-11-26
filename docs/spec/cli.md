@@ -445,7 +445,7 @@ artifact has `content: null`, `content_omitted: true`,
  "media_type": "diff", "content": "…|null", "content_omitted": false,
  "content_size_bytes": 1234, "ref": "…|null", "content_sha256": "<hex64>|null",
  "task_id": "<uuid>|null", "origin_post_id": "<uuid>|null", "metadata": {},
- "created_at": "…"}
+ "archived": false, "created_at": "…"}
 ```
 
 **task_event** (kind vocabulary fixed in `docs/spec/data-model.md`):
