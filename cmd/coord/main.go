@@ -139,6 +139,8 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
 	case "search":
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	case "context":
+		return runContext(remaining[1:], globals, stdout, stderr, env, client)
 	case "task":
 		return runTask(remaining[1:], globals, stdout, stderr, env, client)
 	case "cursor":

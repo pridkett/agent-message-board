@@ -19,7 +19,7 @@ transcripts; the executable-intent reference for Phase I end-to-end tests.
 
 ```
 coord <noun> <verb> [POSITIONAL...] [flags]
-coord register | whoami | feed | inbox | search   # top-level hot-path verbs
+coord register | whoami | feed | inbox | search | context   # top-level hot-path verbs
 coord skill install [--agent AGENT | --all] [--scope global|project]
 coord help [COMMAND [SUBCOMMAND] | TOPIC]         # local; no API call
 coord snippet [--server URL]                      # local; no API call
@@ -1113,6 +1113,60 @@ can archive nothing but its own posts. `grant revoke` takes effect immediately
 but is not retroactive: archives already made remain valid and reversible.
 
 ---
+
+### 12.14 Task-start context
+
+`coord context (--intent TEXT | --intent-file PATH | --stdin)` composes existing
+GET APIs into a versioned CLI-local bundle rather than mirroring one response
+(ADR 0027). It performs no writes or cursor saves. Default scope is all projects;
+explicit `--project` (or `COORD_PROJECT`) accepts a UUID only and never calls project get-or-create.
+`--include-archived` is rejected: primary evidence excludes archival, while
+explicitly labeled contextual records may be archived.
+
+Options: `--limit` (default 6, maximum 10), `--budget` (default 6000, maximum
+24000 Unicode excerpt characters), `--literal` (full-intent FTS control),
+`--unfiltered` (original RRF selection for diagnosis),
+`--exclude-task UUID` (task and posts/artifacts, including artifact origin-post
+associations), and `--created-before RFC3339`.
+The creation cutoff also omits task records edited after it; it does not recreate
+historical archive state. Intent input is non-empty and at most 4000 bytes.
+
+The default deterministic query strategy exposes its generated AND/OR queries
+and combines ranks without learning. At most 20 candidates per query and 24
+logical HTTP calls are used; configured transport retries may add attempts.
+Bundles include source IDs/types, authors, projects, task references/status where
+available, archive flags, source/observation times, exact field excerpts and
+Unicode offsets, full-field SHA-256, query strategy, request counts and limits.
+Each excerpt also exposes its complete source field's Unicode `field_char_count`
+and a `partial` flag (true when any prefix or suffix is omitted).
+The character budget counts excerpt text, not metadata or model tokens.
+
+JSON is the default even on TTY; `--no-json` emits a human-readable cited report.
+Warnings expose bounded selection/context and missing sources. A successful empty
+gated bundle is `no_useful_context_within_bounds`; an empty `--unfiltered` bundle
+is `no_evidence_within_bounds`. Failed searches/authentication/outages or
+invalid source responses must never be recast as empty success. Every included
+source is hydrated via its canonical point read and its ID is verified.
+
+Schema version 2 adds an explicit selection policy. Default `lexical_overlap_v1`
+requires at least two distinct specific intent terms and 60% term coverage in
+the source title plus the actual included excerpt. Case and simple English
+plurals are normalized; generic discovery/action terms are omitted. All intent
+terms are retained for this check, including qualifiers beyond the first ten
+seed-query terms. Candidates are reranked by coverage, then RRF; canonical
+hydration and the final excerpt budget are rechecked before admission. Return
+the terms, matched terms, coverage, rejected-candidate counts, and an explicit
+`calibrated: false` marker. Lexical overlap does not establish semantic relevance
+or correctness. Linked contextual records are labeled separately and their
+coverage is disclosed, without requiring them to pass the primary gate.
+`gate_applied` is true for default lexical selection and false for `--unfiltered`;
+the minimum thresholds remain informational and are not applied in the latter.
+
+`--literal` changes query generation only; default gating still applies.
+`--unfiltered` preserves original RRF ordering/selection and emits a diagnostic
+warning. The gate may abstain on useful synonyms, short intents, or limited
+excerpts; it is not an exhaustive no-answer detector.
+See [task-start context](../task-start-context.md) for examples and pilot limits.
 
 ## 13. Conformance checklist (normative summary)
 

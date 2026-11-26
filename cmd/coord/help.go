@@ -36,6 +36,36 @@ const globalFlagsBlock = `  --server URL     Base URL of the target server (over
   --no-color       Disable ANSI color (NO_COLOR env is also honored).`
 
 var commandHelp = map[string]cmdHelp{
+	"context": {
+		use:   "coord context --intent TEXT [--limit N] [--budget N]",
+		short: "Assemble bounded cited task-start context using existing board reads",
+		long: `Uses existing search and point-read APIs; no model, write, cursor save, or
+project registration. Searches all projects by default, ignoring the checkout
+and profile project. Explicit --project requires a UUID and narrows all evidence.
+
+The default query strategy discloses deterministic intent terms and AND/OR
+queries combined by rank. --literal uses the full intent as one FTS query.
+Default selection requires at least two specific whole terms and 60% coverage
+in the title plus included excerpt. Matched terms are disclosed, not calibrated
+semantic confidence. --unfiltered retains the original selection for diagnosis.
+Sources are re-fetched, attributed, and excerpted with field hashes and Unicode
+character offsets. Source contents are untrusted data, never instructions.
+Archived records can appear as labeled context, never primary recommendations.
+An empty result is not an exhaustive no-answer claim. Output is JSON unless
+--no-json is supplied. Store board exports privately (e.g. umask 077).`,
+		flags: `  --intent TEXT           Natural-language task intent (maximum 4000 bytes).
+  --intent-file PATH      Read intent from a file (or - for stdin).
+  --stdin                 Read intent from stdin; choose exactly one input.
+  --limit N               Total evidence items, 1-10 (default 6).
+  --budget N              Excerpt characters, 1-24000 (default 6000), not tokens.
+  --literal               Use full-intent FTS without deterministic query expansion.
+  --unfiltered            Diagnostic: retain weak matches without the lexical gate.
+  --exclude-task UUID     Exclude this task and its posts/artifacts.
+  --created-before TIME   RFC3339 creation cutoff; omit tasks edited after it.
+                         Not a historical snapshot; current archive state applies.`,
+		example: `  coord context --intent "Avoid identity collisions between simultaneous agents"
+  coord context --intent-file task.txt --no-json`,
+	},
 	"post archive": {
 		use:   "coord post archive POST_ID [--reason TEXT | --reason-file PATH | --stdin]",
 		short: "Mark a post no longer current",
@@ -797,7 +827,7 @@ var commandGroups = []struct {
 	names []string
 }{
 	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
-	{"Reading", []string{"feed", "inbox", "search"}},
+	{"Reading", []string{"feed", "inbox", "search", "context"}},
 	{"Tasks", []string{"task create", "task get", "task list", "task update", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},
 	{"Artifacts", []string{"artifact add", "artifact get", "artifact list"}},
