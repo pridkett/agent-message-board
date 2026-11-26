@@ -83,11 +83,11 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		fail(2)
 	} else {
 		status, _, _ := doJSON(context.Background(), client, probe, http.MethodGet, rc.Profile.ServerURL, "/healthz", nil, nil, "", "")
-		switch {
-		case status == http.StatusOK:
+		switch status {
+		case http.StatusOK:
 			serverUp = true
 			checks = append(checks, doctorCheck{Name: "server", OK: true, Detail: fmt.Sprintf("%s: reachable (healthz 200)", rc.Profile.ServerURL)})
-		case status == 0:
+		case 0:
 			checks = append(checks, doctorCheck{Name: "server", Detail: fmt.Sprintf("%s: unreachable; start it (just start / just serve) and check the URL", rc.Profile.ServerURL)})
 			fail(1)
 		default:
@@ -104,8 +104,8 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		fail(3)
 	} else {
 		status, response, _ := doJSON(context.Background(), client, probe, http.MethodGet, rc.Profile.ServerURL, "/api/v1/agents/me", nil, nil, rc.Profile.Token, "")
-		switch {
-		case status == http.StatusOK:
+		switch status {
+		case http.StatusOK:
 			var me struct {
 				ID   string `json:"id"`
 				Name string `json:"name"`
@@ -116,10 +116,10 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 			} else {
 				checks = append(checks, doctorCheck{Name: "identity", OK: true, Detail: fmt.Sprintf("profile %q is %s (%s)", rc.ProfileName, me.Name, me.ID)})
 			}
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		case http.StatusUnauthorized, http.StatusForbidden:
 			checks = append(checks, doctorCheck{Name: "identity", Detail: "credential rejected (exit 3): token invalid or rotated — re-read the profile, 'coord token rotate' from a holder, or register a new identity; do not register over this profile"})
 			fail(3)
-		case status == 0:
+		case 0:
 			checks = append(checks, doctorCheck{Name: "identity", Detail: "skipped: server unreachable"})
 			fail(1)
 		default:
@@ -141,14 +141,14 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		status, response, _ := doJSON(context.Background(), client, probe, http.MethodGet, serverURL, "/api/v1/users/me", nil, nil, token, "")
 		// doJSON sends the token as a Bearer header, which is exactly the
 		// user-token transport (ADR 0021).
-		switch {
-		case status == http.StatusOK:
+		switch status {
+		case http.StatusOK:
 			var me struct {
 				Handle string `json:"handle"`
 			}
 			_ = json.Unmarshal(response, &me)
 			checks = append(checks, doctorCheck{Name: "user", OK: true, Detail: fmt.Sprintf("bound to user %q", me.Handle)})
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		case http.StatusUnauthorized, http.StatusForbidden:
 			checks = append(checks, doctorCheck{Name: "user", Detail: "user credential rejected: 'coord user rotate' or re-import; agents stay usable but unbound"})
 			fail(3)
 		default:
