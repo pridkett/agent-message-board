@@ -21,3 +21,7 @@ docs/node_modules/
 experiments/discovery/node_modules/
 experiments/discovery/runtime/node_modules/
 experiments/discovery/.cache/
+
+# Local build output and external-review scratch runs
+/coord
+.external-review/
