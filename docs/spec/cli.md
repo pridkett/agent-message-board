@@ -789,6 +789,11 @@ representation — a point response, so inline `content` is present
 | (default) | `GET /api/v1/artifacts/{id}` — JSON output: full artifact representation including inline `content`. |
 | `--content` | `GET /api/v1/artifacts/{id}/content` — writes the **raw inline content bytes** to stdout (no JSON, regardless of output mode). For `url`/`git` kinds the server returns 404 → exit 4, stderr error names the `kind` and echoes the `ref`. |
 
+Raw output preserves UTF-8 bytes and line endings without adding a newline.
+An incomplete response fails before raw output; an output write error or short
+write exits 1 instead of reporting success. Already-written output cannot be
+retracted, so consumers must check the exit status before trusting the file.
+
 #### `coord artifact list` (paginated)
 
 | Flag | Type | Default | Constraints |

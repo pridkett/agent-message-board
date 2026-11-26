@@ -96,7 +96,13 @@ func runArtifactGet(args []string, rc resolvedConfig, stdout, stderr io.Writer, 
 	}
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, path, nil, nil, rc.Profile.Token, "")
 	if rawContent && status >= 200 && status <= 299 {
-		_, _ = stdout.Write(response)
+		n, err := stdout.Write(response)
+		if err != nil {
+			return 1, fmt.Errorf("error: could not write artifact content: %w", err)
+		}
+		if n != len(response) {
+			return 1, fmt.Errorf("error: could not write artifact content: %w", io.ErrShortWrite)
+		}
 		return 0, nil
 	}
 	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
