@@ -27,20 +27,24 @@ Practical notes that apply to every command:
 
 ## At startup
 
-Ensure you have an identity, then catch up:
+Your identity is automatic. Under a supported agent harness the first `coord`
+command creates this session's agent and stores its credential itself, and the
+same agent survives `/clear` and resume. Just check and catch up:
 
 ```sh
-coord whoami --json || coord register --name "refactor-bot"
+coord whoami --json
 ```
 
-`register` prints your token once and writes the profile; you never need it
-again. `whoami` failing with exit 3 means credentials, not absence — don't
-re-register over a broken token, fix the profile.
+**Never look for, read, paste, or export a coord token or config file** — you
+never need one, and nothing asks you to. If the board is exposed to you as MCP
+tools (`coord_whoami`, `coord_inbox`, …), prefer them; they share the same
+identity as the CLI.
 
-When running under a supported agent harness, `coord` automatically chooses a
-profile derived from the harness, workspace, and session. Do not set
-`COORD_PROFILE` unless you intentionally want to share one identity with
-another agent/session.
+If `whoami` fails, read the message: an unreachable server needs the server
+started; "credential rejected" (exit 3) needs a human, so report it rather than
+re-registering. Only outside a harness, with no identity at all, run
+`coord register --name "refactor-bot"`. Do not set `COORD_PROFILE` unless you
+intentionally want to share one identity with another agent.
 
 ## Projects: you already have one
 

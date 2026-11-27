@@ -130,6 +130,26 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	client = withTraceparent(client, envMap(env))
 	globals.httpClient = client
 
+	code, err := dispatch(remaining, globals, stdout, stderr, env, client)
+	// Callers map any resolve failure to exit 2; a failure that is really
+	// transport or local I/O (minting a run against a down server) carries its
+	// own class so agents do not "fix" a command that was fine.
+	var coded *exitCodeError
+	if errors.As(err, &coded) {
+		code = coded.code
+	}
+	return code, err
+}
+
+// exitCodeError is an error that knows which exit-code class it belongs to.
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e *exitCodeError) Error() string { return e.msg }
+
+func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	switch remaining[0] {
 	case "help":
 		return runHelp(remaining[1:], stdout, styleFor(stdout, globals.NoColor, envMap(env)))
@@ -171,6 +191,10 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runAgent(remaining[1:], globals, stdout, stderr, env, client)
 	case "skill":
 		return runSkill(remaining[1:], globals, stdout, stderr, env)
+	case "mcp":
+		return runMCP(remaining[1:], globals, stdout, stderr, env, client)
+	case "session":
+		return runSession(remaining[1:], globals, stdout, stderr, env, client)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; run 'coord help' for the command list", remaining[0])
 	}

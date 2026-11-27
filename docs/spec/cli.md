@@ -185,9 +185,37 @@ Known automatic harness signals include Codex (`CODEX_THREAD_ID`,
 
 Session inputs are checked in this order: `COORD_AGENT_INSTANCE_ID`,
 `COORD_SESSION_ID`, harness-specific session variables, then
-`AGENT_MANAGER_SESSION_ID`. If none is present, the CLI falls back to the
-parent process id. The resulting profile name has the form
+`AGENT_MANAGER_SESSION_ID`. With none present, the run key is the harness
+process id when one is announced (`COORD_HARNESS_PID`, or Claude Code's
+`CLAUDE_PID`); with neither there is no automatic profile. The CLI's own parent
+process id is never used (ADR 0028 I-11). The derived profile name has the form
 `auto-<harness>-<workspace>-<hash>`.
+
+### 3.3.2 Run identity (ADR 0028)
+
+A harness run is one agent across `/clear` and `--resume`. The automatic profile
+is resolved, in order, by:
+
+1. a **session alias** in `config.json` (`sessions`: harness + session id →
+   profile name);
+2. the derived name above (or its pre-workspace-root legacy form);
+3. a live **lease** on the harness process in `$XDG_STATE_HOME/coord/leases.json`
+   — adopted, then aliased (this is how `/clear` keeps one agent);
+4. a new run under the derived name.
+
+Every session id a run is seen under is recorded as an alias, so resuming any of
+them returns the same agent. When the harness pid is not announced, it is found
+as the nearest ancestor process named for the harness.
+
+**Silent minting.** An authenticated command under an automatic profile with no
+token registers the run itself, bound to the local user when one is configured,
+under an exclusive lock so concurrent first calls mint one agent. Explicit
+`--profile`/`COORD_PROFILE` profiles are never minted. No error directs the caller
+to obtain or export a token.
+
+**Adapters.** `coord mcp` serves the same resolution as a stdio MCP server whose
+parent is the harness; `coord session hook` records a new session id from a
+session-start hook. Both are optional; the CLI alone implements everything above.
 
 This automatic profile is intentionally lower precedence than explicit
 profile selection and higher precedence than `default_profile`: two

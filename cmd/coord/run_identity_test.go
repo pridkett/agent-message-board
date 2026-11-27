@@ -104,7 +104,9 @@ func withLiveness(t *testing.T, alive ...int) {
 		set[pid] = true
 	}
 	processAlive = func(pid int) bool { return set[pid] }
-	t.Cleanup(func() { processAlive = prev })
+	prevTable := processTable
+	processTable = func() map[int]processInfo { return nil }
+	t.Cleanup(func() { processAlive, processTable = prev, prevTable })
 }
 
 func newRunFixture(t *testing.T) (claudeRun, string) {
@@ -136,7 +138,7 @@ func TestFreshHarnessSessionMintsItsOwnIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alias := sessionAliasKey("claude", "CLAUDE_CODE_SESSION_ID:session-0")
+	alias := sessionAliasKey("claude", "session-0")
 	if name := cfg.Sessions[alias]; name == "" || cfg.Profiles[name].AgentID != id {
 		t.Fatalf("session alias not recorded: %+v", cfg.Sessions)
 	}
@@ -320,8 +322,35 @@ func TestUnreachableServerErrorIsHumanActionable(t *testing.T) {
 	run, cfgPath := newRunFixture(t)
 	withLiveness(t)
 	var stdout, stderr bytes.Buffer
-	_, err := runWithEnv([]string{"--config", cfgPath, "--retries", "0", "whoami"}, &stdout, &stderr, run.env("http://127.0.0.1:1"), http.DefaultClient)
+	code, err := runWithEnv([]string{"--config", cfgPath, "--retries", "0", "whoami"}, &stdout, &stderr, run.env("http://127.0.0.1:1"), http.DefaultClient)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1 (transport): an agent must not treat a down server as a bad command", code)
+	}
 	if err == nil || !strings.Contains(err.Error(), "unreachable") || strings.Contains(err.Error(), "COORD_TOKEN") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Without an announced pid the harness is found by name in the ancestry. The
+// terminal shell above it must never be chosen: it is shared by every harness
+// launched from that terminal.
+func TestHarnessProcessFoundByNameNotJustAncestry(t *testing.T) {
+	withLiveness(t)
+	shell, codex, tmux := os.Getppid(), 90001, 90002
+	processTable = func() map[int]processInfo {
+		return map[int]processInfo{
+			shell: {PPID: codex, Comm: "/bin/zsh"},
+			codex: {PPID: tmux, Comm: "/opt/homebrew/bin/codex"},
+			tmux:  {PPID: 1, Comm: "tmux"},
+		}
+	}
+	if got := locateHarnessPID(map[string]string{}, "codex"); got != codex {
+		t.Fatalf("harness pid = %d, want codex %d", got, codex)
+	}
+	if got := locateHarnessPID(map[string]string{}, "opencode"); got != 0 {
+		t.Fatalf("matched an unrelated ancestor: %d", got)
+	}
+	if got := locateHarnessPID(map[string]string{"COORD_HARNESS_PID": "4242"}, "codex"); got != 4242 {
+		t.Fatalf("announced pid ignored: %d", got)
 	}
 }

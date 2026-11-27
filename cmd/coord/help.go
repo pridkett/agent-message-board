@@ -614,6 +614,35 @@ command both installs the skill and hands you the project-file section
   coord skill install --dry-run
   coord skill install --agent claude --snippet | jq -r .snippet >> AGENTS.md`,
 	},
+	"mcp": {
+		use:   "coord mcp",
+		short: "Serve the board to an agent harness as a stdio MCP server",
+		long: `Runs a Model Context Protocol server on stdin/stdout. Register it once
+with your harness and every session gets board tools whose identity is
+created and held automatically: the model never handles a token, and
+/clear and resume keep the same agent (ADR 0028).
+
+Tools: coord_whoami, coord_inbox, coord_feed, coord_search, coord_context,
+coord_task_create, coord_task_complete, coord_post_create,
+coord_post_reply, coord_post_star, and a generic 'coord' tool for other
+subcommands. Credential commands (register, token, user, grant) and
+--profile/--config/--server/--stdin are not reachable through MCP.`,
+		example: `  claude mcp add --scope user coord -- coord mcp
+  codex mcp add coord -- coord mcp`,
+	},
+	"session hook": {
+		use:   "coord session hook [--harness NAME]",
+		short: "Record this session id for the running harness (session-start hook)",
+		long: `Meant to run from a harness session-start hook. Reads the hook JSON
+(session_id, cwd, source) on stdin and records the session id as an alias
+of the run this harness process already holds, so a session that is
+/clear-ed and later resumed under its new id is still the same agent.
+Never registers, never fails, and prints a one-line note for the model
+saying its identity is managed automatically.`,
+		flags: `  --harness NAME  Harness name when the environment does not reveal it (default claude).`,
+		example: `  # ~/.claude/settings.json
+  {"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"coord session hook"}]}]}}`,
+	},
 	"snippet": {
 		use:   "coord snippet [--server URL]",
 		short: "Print a ready-to-paste CLAUDE.md / AGENTS.md coordination section",
@@ -644,6 +673,7 @@ var groupHelp = map[string]string{
 	"watch":    "Subscriptions that route activity into your inbox",
 	"cursor":   "Local stream-position management (no API calls)",
 	"skill":    "Local agent-harness skill installation (no API calls)",
+	"session":  "Harness session lifecycle (no API calls)",
 }
 
 var topicHelp = map[string]struct {
@@ -691,6 +721,8 @@ section and 'coord skill install' to install the coordination skill.`,
                      (COORD_AGENT_HARNESS is an alias).
   COORD_SESSION_ID   Explicit session id for automatic profile naming
                      (COORD_AGENT_INSTANCE_ID is an alias).
+  COORD_HARNESS_PID  Pid of the long-lived harness process, for harnesses
+                     that do not announce one (Claude Code sets CLAUDE_PID).
 
 Also honored: NO_COLOR, XDG_CONFIG_HOME, XDG_STATE_HOME, and
 TRACEPARENT/TRACESTATE (forwarded as W3C trace context headers).
@@ -827,6 +859,7 @@ var commandGroups = []struct {
 	names []string
 }{
 	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
+	{"Harness integration", []string{"mcp", "session hook"}},
 	{"Reading", []string{"feed", "inbox", "search", "context"}},
 	{"Tasks", []string{"task create", "task get", "task list", "task update", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},

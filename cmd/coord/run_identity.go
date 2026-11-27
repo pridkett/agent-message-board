@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,6 +42,8 @@ type runResolution struct {
 	// FromLease reports adoption of another session's run via the harness
 	// process, which is the /clear path.
 	FromLease bool
+	// HarnessPID is the process the lease is held on, 0 when unknown.
+	HarnessPID int
 }
 
 type runLease struct {
@@ -57,9 +60,14 @@ type leaseState struct {
 
 // Seams for tests: process liveness and ancestry are machine facts.
 var (
-	processAlive  = defaultProcessAlive
-	processParent = defaultProcessParent
+	processAlive = defaultProcessAlive
+	processTable = defaultProcessTable
 )
+
+type processInfo struct {
+	PPID int
+	Comm string
+}
 
 const harnessPIDSessionPrefix = "harness-pid:"
 
@@ -88,7 +96,13 @@ func harnessPID(env map[string]string) int {
 	return 0
 }
 
+// sessionAliasKey keys an alias on the session VALUE, not on which variable
+// carried it: a session-start hook learns the id from JSON, the CLI from
+// CLAUDE_CODE_SESSION_ID, and both must land on the same alias.
 func sessionAliasKey(harness, session string) string {
+	if i := strings.IndexByte(session, ':'); i >= 0 {
+		session = session[i+1:]
+	}
 	return harness + "\x00" + session
 }
 
@@ -103,7 +117,7 @@ func resolveAutomaticRun(cfg cliConfig, env map[string]string) (runResolution, b
 	if session == "" {
 		return runResolution{}, false
 	}
-	res := runResolution{Harness: harness, Workspace: workspaceRoot(currentDirectory(env))}
+	res := runResolution{Harness: harness, Workspace: workspaceRoot(currentDirectory(env)), HarnessPID: locateHarnessPID(env, harness)}
 	if !strings.HasPrefix(session, harnessPIDSessionPrefix) {
 		res.AliasKey = sessionAliasKey(harness, session)
 	}
@@ -130,7 +144,7 @@ func resolveAutomaticRun(cfg cliConfig, env map[string]string) (runResolution, b
 
 	// 3. A live lease on our harness process: another session of this same
 	// running harness already holds a run (the /clear case).
-	if lease, ok := findHarnessLease(env, harness); ok {
+	if lease, ok := findHarnessLease(env, harness, res.HarnessPID); ok {
 		res.Name = lease.Profile
 		res.FromLease = true
 		return res, true
@@ -141,36 +155,48 @@ func resolveAutomaticRun(cfg cliConfig, env map[string]string) (runResolution, b
 	return res, true
 }
 
-// findHarnessLease looks for a live lease held by the harness process. The
-// harness pid is used directly when known; otherwise the CLI's ancestry is
-// walked, which only happens on a session's very first command.
-func findHarnessLease(env map[string]string, harness string) (runLease, bool) {
-	state, err := readLeaseState(defaultLeasePath(env))
-	if err != nil || len(state.Leases) == 0 {
+// findHarnessLease returns the live lease held on the harness process, if any.
+func findHarnessLease(env map[string]string, harness string, pid int) (runLease, bool) {
+	if pid <= 1 {
 		return runLease{}, false
 	}
-	match := func(pid int) (runLease, bool) {
-		lease, ok := state.Leases[strconv.Itoa(pid)]
-		if !ok || lease.Harness != harness || lease.Profile == "" || !processAlive(pid) {
-			return runLease{}, false
-		}
-		return lease, true
+	state, err := readLeaseState(defaultLeasePath(env))
+	if err != nil {
+		return runLease{}, false
 	}
+	lease, ok := state.Leases[strconv.Itoa(pid)]
+	if !ok || lease.Harness != harness || lease.Profile == "" || !processAlive(pid) {
+		return runLease{}, false
+	}
+	return lease, true
+}
+
+// locateHarnessPID finds the long-lived harness process. Announced pids win;
+// otherwise the nearest ancestor whose executable is named for the harness.
+// Matching by name rather than taking "some ancestor" matters: a terminal
+// shell or tmux server is an ancestor of every harness launched from it, and a
+// lease there would merge unrelated runs into one agent.
+func locateHarnessPID(env map[string]string, harness string) int {
 	if pid := harnessPID(env); pid > 0 {
-		return match(pid)
+		return pid
 	}
+	table := processTable()
+	if len(table) == 0 {
+		return 0
+	}
+	want := strings.ToLower(strings.TrimSuffix(harness, "-cli"))
 	pid := os.Getppid()
 	for depth := 0; depth < 32 && pid > 1; depth++ {
-		if lease, ok := match(pid); ok {
-			return lease, true
+		info, ok := table[pid]
+		if !ok {
+			return 0
 		}
-		parent, err := processParent(pid)
-		if err != nil || parent == pid {
-			break
+		if strings.Contains(strings.ToLower(filepath.Base(info.Comm)), want) {
+			return pid
 		}
-		pid = parent
+		pid = info.PPID
 	}
-	return runLease{}, false
+	return 0
 }
 
 func defaultLeasePath(env map[string]string) string {
@@ -249,7 +275,7 @@ func recordRun(configPath string, env map[string]string, res runResolution) {
 			return writeJSONFile(configPath, cfg, 0o600)
 		})
 	}
-	_ = writeHarnessLease(env, harnessPID(env), res)
+	_ = writeHarnessLease(env, res.HarnessPID, res)
 }
 
 // mintRunProfile registers the run's agent itself (ADR 0028 D4), so no model
@@ -264,7 +290,7 @@ func mintRunProfile(ctx context.Context, g globals, env map[string]string, res r
 	err := withFileLock(g.Config, func() error {
 		cfg, err := readConfig(g.Config)
 		if err != nil {
-			return fmt.Errorf("error: could not read config: %w", err)
+			return &exitCodeError{1, fmt.Sprintf("error: could not read config: %v", err)}
 		}
 		if existing, ok := cfg.Profiles[res.Name]; ok && existing.Token != "" {
 			minted = existing
@@ -277,10 +303,14 @@ func mintRunProfile(ctx context.Context, g globals, env map[string]string, res r
 		payload, _ := json.Marshal(body)
 		status, response, _ := doJSON(ctx, client, g, http.MethodPost, serverURL, "/api/v1/agents", nil, payload, "", "")
 		if status == 0 {
-			return fmt.Errorf("error: could not create this session's board identity: server %s is unreachable; start it or check COORD_SERVER_URL", serverURL)
+			return &exitCodeError{1, fmt.Sprintf("error: could not create this session's board identity: server %s is unreachable; start it or check COORD_SERVER_URL", serverURL)}
 		}
 		if status < 200 || status > 299 {
-			return fmt.Errorf("error: could not create this session's board identity: registration returned HTTP %d", status)
+			code := 1
+			if status == http.StatusTooManyRequests {
+				code = 6
+			}
+			return &exitCodeError{code, fmt.Sprintf("error: could not create this session's board identity: registration returned HTTP %d", status)}
 		}
 		var created struct {
 			ID    string `json:"id"`
@@ -288,7 +318,7 @@ func mintRunProfile(ctx context.Context, g globals, env map[string]string, res r
 			Token string `json:"token"`
 		}
 		if err := json.Unmarshal(response, &created); err != nil || created.Token == "" {
-			return errors.New("error: could not create this session's board identity: unreadable registration response")
+			return &exitCodeError{1, "error: could not create this session's board identity: unreadable registration response"}
 		}
 		minted = cliProfile{ServerURL: serverURL, AgentID: created.ID, Token: created.Token, Name: created.Name}
 		cfg.Profiles[res.Name] = minted
@@ -299,7 +329,7 @@ func mintRunProfile(ctx context.Context, g globals, env map[string]string, res r
 			cfg.Sessions[res.AliasKey] = res.Name
 		}
 		if err := writeJSONFile(g.Config, cfg, 0o600); err != nil {
-			return fmt.Errorf("error: could not save this session's board identity: %w", err)
+			return &exitCodeError{1, fmt.Sprintf("error: could not save this session's board identity: %v", err)}
 		}
 		return nil
 	})
@@ -345,45 +375,66 @@ func defaultProcessAlive(pid int) bool {
 	return signalZero(p)
 }
 
-// defaultProcessParent reads /proc where it exists and asks ps otherwise
-// (macOS). Only reached on a session's first command when the harness does not
-// announce its pid, so the subprocess cost is paid at most once per run.
-func defaultProcessParent(pid int) (int, error) {
-	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		// Fields after the parenthesised command name: state ppid ...
-		s := string(data)
-		if i := strings.LastIndexByte(s, ')'); i >= 0 {
-			fields := strings.Fields(s[i+1:])
-			if len(fields) >= 2 {
-				return strconv.Atoi(fields[1])
+var (
+	processTableOnce   sync.Once
+	processTableCached map[int]processInfo
+)
+
+// defaultProcessTable snapshots pid -> (ppid, command) once per process: /proc
+// on Linux, a single ps call elsewhere. Only consulted when a harness does not
+// announce its own pid.
+func defaultProcessTable() map[int]processInfo {
+	processTableOnce.Do(func() {
+		processTableCached = map[int]processInfo{}
+		if entries, err := os.ReadDir("/proc"); err == nil && len(entries) > 0 {
+			for _, e := range entries {
+				pid, err := strconv.Atoi(e.Name())
+				if err != nil {
+					continue
+				}
+				data, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+				if err != nil {
+					continue
+				}
+				stat := string(data)
+				open, closeIdx := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+				if open < 0 || closeIdx < open {
+					continue
+				}
+				fields := strings.Fields(stat[closeIdx+1:])
+				if len(fields) < 2 {
+					continue
+				}
+				ppid, _ := strconv.Atoi(fields[1])
+				processTableCached[pid] = processInfo{PPID: ppid, Comm: stat[open+1 : closeIdx]}
 			}
+			return
 		}
-		return 0, errors.New("unparseable /proc stat")
-	}
-	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
+		out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,comm=").Output()
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			pid, err1 := strconv.Atoi(fields[0])
+			ppid, err2 := strconv.Atoi(fields[1])
+			if err1 != nil || err2 != nil {
+				continue
+			}
+			processTableCached[pid] = processInfo{PPID: ppid, Comm: strings.Join(fields[2:], " ")}
+		}
+	})
+	return processTableCached
 }
 
 // automaticRunFor reports the automatic run behind the active profile, if the
 // active profile is one. An explicit --profile/COORD_PROFILE is honoured as
-// named and never minted or aliased, except for the profile coord mcp pins for
-// its own run, which is automatic by construction (COORD_RUN_PROFILE).
+// named and never minted or aliased: the operator chose it.
 func automaticRunFor(g globals, cfg cliConfig, env map[string]string) (runResolution, bool) {
 	if g.Profile != "" {
-		if pinned := env["COORD_RUN_PROFILE"]; pinned != "" && pinned == g.Profile {
-			res, _ := resolveAutomaticRun(cfg, env)
-			res.Name = pinned
-			if res.Harness == "" {
-				res.Harness = detectedHarnessName(env)
-			}
-			if res.Workspace == "" {
-				res.Workspace = workspaceRoot(currentDirectory(env))
-			}
-			return res, true
-		}
 		return runResolution{}, false
 	}
 	return resolveAutomaticRun(cfg, env)

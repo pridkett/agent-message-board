@@ -53,13 +53,15 @@ longer a single derived name. `config.json` gains an alias index:
 {
   "profiles": { "auto-claude-agent-message-board-1a2b3c4d": { "…": "…" } },
   "sessions": {
-    "claude\u0000CLAUDE_CODE_SESSION_ID:0eeb8f16-…": "auto-claude-agent-message-board-1a2b3c4d",
-    "claude\u0000CLAUDE_CODE_SESSION_ID:f60099a3-…": "auto-claude-agent-message-board-1a2b3c4d"
+    "claude\u00000eeb8f16-…": "auto-claude-agent-message-board-1a2b3c4d",
+    "claude\u0000f60099a3-…": "auto-claude-agent-message-board-1a2b3c4d"
   }
 }
 ```
 
-Every session id observed for a run is recorded as an alias of its profile, so
+Aliases are keyed by harness and session *value*, not by the variable that carried
+it, so the CLI and a hook that reads the id from JSON agree. Every session id
+observed for a run is recorded as an alias of its profile, so
 resuming under **any** of them finds the same agent. Aliases live in `config.json`
 beside the profile (not in the state directory) because they are part of identity:
 ADR 0004 §4 requires that wiping state never destroys identity.
