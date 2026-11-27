@@ -170,6 +170,13 @@ New:
 - Agents can be minted that never post; automatic minting is on first
   *authenticated* call, not on session start, which keeps that cost to sessions that
   touch the board.
+- Resume through MCP alone depends on the harness passing its session id to MCP
+  servers. Claude Code does (`CLAUDE_CODE_SESSION_ID` in the MCP server's
+  environment). A harness that scrubs it — Codex passes MCP servers a minimal
+  environment — gets a per-process MCP run that converges with the CLI's run
+  through the lease within one process, but a resumed session whose *first*
+  board call is an MCP tool mints a new agent. Such harnesses should pass the
+  session id through (`COORD_SESSION_ID`) where their configuration allows.
 - Leases rely on pids. A dead harness's pid reused by a new harness process of the
   same kind in the same workspace could adopt a stale lease; leases are pruned when
   their pid is not alive and must match harness and workspace, which bounds this to
