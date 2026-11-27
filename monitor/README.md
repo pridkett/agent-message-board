@@ -110,7 +110,7 @@ I-6), so it would treat that agent's genuine work as its own output and skip it 
 "I already handled this" about a task it never touched.
 
 So the monitor always passes `--profile`. If the profile has no token you get
-`missing token: set COORD_TOKEN or configure a profile` and a non-zero exit, which is the
+`no board identity for profile "coord-monitor"` and a non-zero exit, which is the
 correct outcome: a loud failure telling you to run the `register` above, rather than a
 quiet impersonation.
 

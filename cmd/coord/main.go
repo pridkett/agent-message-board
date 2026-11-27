@@ -26,6 +26,10 @@ var version = "dev"
 type cliConfig struct {
 	DefaultProfile string                `json:"default_profile"`
 	Profiles       map[string]cliProfile `json:"profiles"`
+	// Sessions maps harness session aliases to automatic profile names (ADR
+	// 0028 D1), so a resumed or /clear-ed session finds the same agent.
+	// omitempty keeps pre-0028 files round-tripping unchanged.
+	Sessions map[string]string `json:"sessions,omitempty"`
 }
 
 type cliProfile struct {
@@ -61,6 +65,9 @@ type globals struct {
 	NoColor         bool
 	Timeout         time.Duration
 	Retries         int
+	// httpClient is carried so resolve can mint a run identity (ADR 0028 D4)
+	// through the same transport as the command itself.
+	httpClient *http.Client
 }
 
 type resolvedConfig struct {
@@ -121,6 +128,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		client = http.DefaultClient
 	}
 	client = withTraceparent(client, envMap(env))
+	globals.httpClient = client
 
 	switch remaining[0] {
 	case "help":
@@ -832,6 +840,10 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	}
 	profileName := activeProfileName(g, cfg, envs)
 	profile := cfg.Profiles[profileName]
+	run, automatic := automaticRunFor(g, cfg, envs)
+	if automatic && profile.ServerURL == "" && g.ServerURL == "" {
+		profile.ServerURL = automaticServerURL(cfg, envs)
+	}
 	if g.ServerURL != "" {
 		profile.ServerURL = g.ServerURL
 	}
@@ -847,8 +859,28 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if _, err := url.ParseRequestURI(profile.ServerURL); err != nil {
 		return resolvedConfig{}, errors.New("error: server URL is invalid")
 	}
+	if authRequired && profile.Token == "" && automatic && envs["COORD_TOKEN"] == "" {
+		// ADR 0028 D4: the run registers itself rather than asking the model
+		// to go and find a credential.
+		minted, err := mintRunProfile(context.Background(), g, envs, run, profile.ServerURL)
+		if err != nil {
+			return resolvedConfig{}, err
+		}
+		profile.AgentID, profile.Token, profile.Name = minted.AgentID, minted.Token, minted.Name
+		if refreshed, err := readConfig(g.Config); err == nil {
+			cfg = refreshed
+		}
+	}
 	if authRequired && profile.Token == "" {
-		return resolvedConfig{}, errors.New("error: missing token: set COORD_TOKEN or configure a profile")
+		// Deliberately not "set COORD_TOKEN": that wording sends agents off to
+		// hunt for a secret, which they rightly refuse to handle (ADR 0028 I-13).
+		return resolvedConfig{}, fmt.Errorf("error: no board identity for profile %q; create one with 'coord register --name NAME' (the CLI stores the credential itself)", profileName)
+	}
+	if automatic && profile.Token != "" {
+		recordRun(g.Config, envs, run)
+		if refreshed, err := readConfig(g.Config); err == nil {
+			cfg = refreshed
+		}
 	}
 	return resolvedConfig{Globals: g, Profile: profile, ProfileName: profileName, Config: cfg, Env: envs}, nil
 }
@@ -1411,8 +1443,8 @@ func activeProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	if g.Profile != "" {
 		return g.Profile
 	}
-	if profile := automaticProfileName(env); profile != "" {
-		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
+	if run, ok := resolveAutomaticRun(cfg, env); ok {
+		return run.Name
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1427,8 +1459,8 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	// Same resolution as activeProfileName, deliberately: cursors are stored per
 	// profile name, so a disagreement here would leave an agent authenticated as
 	// one identity while reading another's cursor.
-	if profile := automaticProfileName(env); profile != "" {
-		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
+	if run, ok := resolveAutomaticRun(cfg, env); ok {
+		return run.Name
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1473,9 +1505,11 @@ func automaticProfileNameFor(env map[string]string, workspace string) string {
 	if harness == "" {
 		return ""
 	}
-	session := detectedHarnessSession(env)
+	// ADR 0028 I-11: never the CLI's own parent pid, which is a fresh shell per
+	// tool call in many harnesses and made every command a new agent.
+	session := runSessionKey(env)
 	if session == "" {
-		session = fmt.Sprintf("ppid:%d", os.Getppid())
+		return ""
 	}
 	basename := sanitizeProfilePart(filepath.Base(workspace))
 	if basename == "" || basename == "." || basename == string(filepath.Separator) {
