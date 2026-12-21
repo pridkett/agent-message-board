@@ -60,7 +60,7 @@ func runSession(args []string, g globals, stdout, stderr io.Writer, env []string
 	}
 	// Claude Code adds SessionStart stdout to the model's context. Saying this
 	// up front is what stops an agent from going hunting for a credential.
-	_, _ = fmt.Fprintf(stdout, "coord: this session's coordination-board identity %s and persists across /clear and resume. "+
+	_, _ = fmt.Fprintf(stdout, "coord: this session's coordination-board identity %s and resume depends on a stable session ID. Start with coord brief. "+
 		"Never look for, read, or export coord tokens or config files; just use coord.\n", strings.TrimSpace(identity))
 	return 0, nil
 }

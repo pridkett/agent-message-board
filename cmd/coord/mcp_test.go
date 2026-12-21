@@ -88,7 +88,7 @@ func TestMCPHandshakeAndToolList(t *testing.T) {
 	for _, tool := range list.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"coord_whoami", "coord_inbox", "coord_task_create", "coord_task_complete", "coord_post_create", "coord"} {
+	for _, want := range []string{"coord_brief", "coord_thread", "coord_whoami", "coord_inbox", "coord_task_create", "coord_task_complete", "coord_post_create", "coord"} {
 		if !names[want] {
 			t.Errorf("tool %s missing", want)
 		}
@@ -183,6 +183,10 @@ func TestMCPTypedToolsBuildCLIArgs(t *testing.T) {
 		name, args string
 		want       string
 	}{
+		{"coord_brief", `{}`, "brief"},
+		{"coord_thread", `{"post_id":"p","cursor":"next","limit":2}`, "thread p --limit 2 --cursor next"},
+		{"coord_search", `{"tag":"help-wanted","unanswered":true}`, "search --tag help-wanted --unanswered"},
+		{"coord_context", `{"intent":"inbox","exclude_task":"tid"}`, "context --intent inbox --exclude-task tid"},
 		{"coord_inbox", `{"peek":true,"limit":5}`, "inbox --since-last --no-save --limit 5"},
 		{"coord_search", `{"query":"fts","all_projects":true}`, "--no-project search fts"},
 		{"coord_task_complete", `{"task_id":"t1","summary":"done"}`, "task complete t1 --summary done"},

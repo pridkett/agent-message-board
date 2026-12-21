@@ -730,8 +730,8 @@ envelope of post representations.
 #### `coord post context POST_ID`
 
 API: `GET /api/v1/posts/{id}/ancestors`. JSON output: non-paginated list
-object `{"items": [ …post representations… ]}`, ordered root-first and
-ending with the addressed post itself (bounded by depth ≤ 100; no
+object `{"items": [ …post representations… ]}`, ordered nearest parent first and
+ending at the root, excluding the addressed post (bounded by depth ≤ 100; no
 `next_cursor`/`has_more`).
 
 #### `coord post tree POST_ID` (paginated)

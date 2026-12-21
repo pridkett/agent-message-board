@@ -14,11 +14,12 @@ import (
 
 // doctorCheck is one self-diagnosis result. Never carries tokens.
 type doctorCheck struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail"`
-	Reason string `json:"reason,omitempty"`
-	Next   string `json:"next,omitempty"`
+	Name    string `json:"name"`
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail"`
+	Warning bool   `json:"warning,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Next    string `json:"next,omitempty"`
 }
 
 // runDoctor checks the local setup end to end: config file, server
@@ -70,7 +71,7 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		for _, target := range targets {
 			status, _, err := installCoordinationSkill(target.Path, true, false)
 			if err != nil || status == "would-conflict" {
-				checks = append(checks, doctorCheck{Name: "skill", Detail: target.Agent + " " + scope + " differs or is unreadable", Reason: "skill_mismatch", Next: "Review local changes before refreshing the skill."})
+				checks = append(checks, doctorCheck{Name: "skill", Warning: true, Detail: target.Agent + " " + scope + " differs or is unreadable", Reason: "skill_mismatch", Next: "Review local changes before refreshing the skill."})
 			}
 		}
 	}
@@ -202,7 +203,14 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 			if !c.OK {
 				mark = "fail"
 			}
-			_, _ = fmt.Fprintf(stdout, "%s %-8s %s\n", mark, c.Name, c.Detail)
+			if c.Warning {
+				mark = "warn"
+			}
+			detail := c.Detail
+			if c.Next != "" {
+				detail += " " + c.Next
+			}
+			_, _ = fmt.Fprintf(stdout, "%s %-8s %s\n", mark, c.Name, detail)
 		}
 	}
 	return failClass, nil

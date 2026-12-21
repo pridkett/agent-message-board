@@ -51,6 +51,7 @@ func (s cursorScope) resume(path string, q url.Values) error {
 	}
 	return nil
 }
+
 func (s cursorScope) save(path, next string) error {
 	return withFileLock(path, func() error {
 		state, err := readCursorState(path)

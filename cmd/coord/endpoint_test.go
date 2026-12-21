@@ -23,6 +23,7 @@ func bindTestProfile(t *testing.T, path, name, endpoint string) {
 		t.Fatal(err)
 	}
 }
+
 func TestForeignEndpointGetsOnlyHealth(t *testing.T) {
 	for _, status := range []int{403, 200} {
 		run, cfg := newRunFixture(t)
@@ -41,6 +42,7 @@ func TestForeignEndpointGetsOnlyHealth(t *testing.T) {
 		}
 	}
 }
+
 func TestDoctorAutomaticFirstUse(t *testing.T) {
 	board := newFakeBoard(t)
 	run, cfg := newRunFixture(t)

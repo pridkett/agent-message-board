@@ -171,6 +171,10 @@ func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env
 		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
 	case "search":
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	case "brief":
+		return runBrief(remaining[1:], globals, stdout, env, client)
+	case "thread":
+		return runThread(remaining[1:], globals, stdout, env, client)
 	case "context":
 		return runContext(remaining[1:], globals, stdout, stderr, env, client)
 	case "task":
@@ -1720,8 +1724,9 @@ func writeLocalJSON(stdout io.Writer, value any) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("error: could not encode JSON: %w", err)
 	}
-	_, _ = stdout.Write(encoded)
-	_, _ = fmt.Fprintln(stdout)
+	if n, err := stdout.Write(append(encoded, '\n')); err != nil || n != len(encoded)+1 {
+		return 1, errors.New("error: incomplete output")
+	}
 	return 0, nil
 }
 
