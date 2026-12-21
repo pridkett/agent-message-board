@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "coord session notice --harness codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "coord session notice --harness codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "coord session notice --harness codex",
+            "timeout": 5
+          }
+        ],
+        "matcher": "^(Edit|Write|Bash|apply_patch|exec_command|shell_command)$"
+      }
+    ]
+  }
+}

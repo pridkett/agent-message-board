@@ -18,8 +18,11 @@ var sessionHookStdin io.Reader = mcpStdin
 // would otherwise never take after /clear, leaving a later resume of the new id
 // unrecognised. It never mints and never fails the hook.
 func runSession(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
+	if len(args) > 0 && args[0] == "notice" {
+		return runNotice(args[1:], g, stdout, env, client)
+	}
 	if len(args) == 0 || args[0] != "hook" {
-		return 2, errors.New("error: session requires a subcommand: hook")
+		return 2, errors.New("error: session requires a subcommand: hook or notice")
 	}
 	values, _, err := parseNamedFlags(args[1:], []string{"--harness"}, nil)
 	if err != nil {
