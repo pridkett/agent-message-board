@@ -274,7 +274,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "product": "agent-message-board", "api_version": "v1"})
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {

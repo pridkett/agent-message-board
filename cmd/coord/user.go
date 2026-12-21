@@ -56,12 +56,12 @@ func loadUserCredential(env map[string]string) (userCredential, bool) {
 // userToken resolves the active user credential. COORD_USER_TOKEN overrides the
 // file, which keeps ADR 0004 I-6 true: a CLI driven purely by environment
 // variables stays fully functional with no config files present.
-func userToken(env map[string]string) string {
+func userToken(env map[string]string, server string) string {
 	if token := env["COORD_USER_TOKEN"]; token != "" {
 		return token
 	}
 	cred, ok := loadUserCredential(env)
-	if !ok {
+	if !ok || !sameBoard(cred.ServerURL, server) {
 		return ""
 	}
 	return cred.Token
@@ -111,6 +111,9 @@ func runUserRegister(args []string, g globals, stdout, stderr io.Writer, env []s
 	}
 	body, _ := json.Marshal(payload)
 
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rc.Globals.Timeout)
 	defer cancel()
 	status, response, replayed := doJSON(ctx, client, rc.Globals, http.MethodPost, rc.Profile.ServerURL,
@@ -156,9 +159,12 @@ func runUserAuthedGet(args []string, g globals, stdout, stderr io.Writer, env []
 	if err != nil {
 		return 2, err
 	}
-	token := userToken(envMap(env))
+	token := userToken(envMap(env), rc.Profile.ServerURL)
 	if token == "" {
 		return 3, errors.New("error: no user credential; run 'coord user register --handle NAME' or set COORD_USER_TOKEN")
+	}
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rc.Globals.Timeout)
 	defer cancel()
@@ -175,9 +181,12 @@ func runUserRotate(args []string, g globals, stdout, stderr io.Writer, env []str
 		return 2, err
 	}
 	envm := envMap(env)
-	token := userToken(envm)
+	token := userToken(envm, rc.Profile.ServerURL)
 	if token == "" {
 		return 3, errors.New("error: no user credential to rotate")
+	}
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), rc.Globals.Timeout)
 	defer cancel()
@@ -310,8 +319,14 @@ func runUserImport(args []string, g globals, stdout, stderr io.Writer, env []str
 	if serverURL == "" {
 		return 2, errors.New("error: user import requires --server, COORD_SERVER_URL, or a server_url in the credential")
 	}
+	if cred.ServerURL != "" && !sameBoard(cred.ServerURL, serverURL) {
+		return 2, errors.New("board_changed: use the original board for this user")
+	}
 	// Verify before writing: an unverifiable credential is worse than none,
 	// because it fails later and further from the cause.
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rc.Globals.Timeout)
 	defer cancel()
 	status, response, replayed := doJSON(ctx, client, rc.Globals, http.MethodGet, serverURL, "/api/v1/users/me", nil, nil, cred.Token, "")

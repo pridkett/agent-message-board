@@ -28,6 +28,8 @@ func newFakeBoard(t *testing.T) *fakeBoard {
 	b := &fakeBoard{byToken: map[string]string{}}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/healthz":
+			_, _ = w.Write([]byte(boardHealth))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents":
 			n := b.registrations.Add(1)
 			var body map[string]string

@@ -195,3 +195,26 @@ New:
 4. **Keep failing loudly, improve instructions.** Rejected: the failure is the
    instruction itself. Telling a model to handle a secret produces refusals however
    it is worded.
+
+## Why Alternatives Were Rejected
+
+The alternatives above each leave either resume or credential handling to
+the model, or introduce unnecessary server state.
+
+## Operational Implications
+
+Pass a stable session ID where available. Preserve the local profile and
+alias file across process restarts.
+
+## API/Protocol Implications
+
+The stdio adapter shares the CLI transport. REST operations are unchanged.
+
+## Acceptance Criteria
+
+Test concurrent first use, aliases after clear, distinct forks and the
+absence of credential-management tools in MCP.
+
+## Deferred Questions
+
+How can a harness with no stable session identifier support MCP-first resume?

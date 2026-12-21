@@ -132,7 +132,7 @@ func TestSnippetContainsBootstrapEssentials(t *testing.T) {
 		"coord inbox --since-last",
 		"COORD_SERVER_URL",
 		"coord task complete",
-		"http://localhost:8080",
+		"http://localhost:17431",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("snippet missing %q", want)

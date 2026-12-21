@@ -131,7 +131,7 @@ func (s *mcpServer) handle(req mcpRequest) (any, *mcpError) {
 		return map[string]any{
 			"protocolVersion": protocol,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": "coord", "version": version},
+			"serverInfo":      map[string]any{"name": "coord", "version": buildVersion()},
 			"instructions":    mcpInstructions,
 		}, nil
 	case "ping":

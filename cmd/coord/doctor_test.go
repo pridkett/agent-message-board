@@ -81,7 +81,7 @@ func TestDoctorHealthyBoard(t *testing.T) {
 	client := doctorClient(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/healthz":
-			return fakeHTTPResponse(http.StatusOK, `{"status":"ok"}`), nil
+			return fakeHTTPResponse(http.StatusOK, boardHealth), nil
 		case "/api/v1/agents/me":
 			if r.Header.Get("Authorization") != "Bearer coord_test" {
 				return fakeHTTPResponse(http.StatusUnauthorized, `{}`), nil
@@ -125,7 +125,7 @@ func TestDoctorRejectedCredentialIsExit3(t *testing.T) {
 	home := t.TempDir()
 	client := doctorClient(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/healthz" {
-			return fakeHTTPResponse(http.StatusOK, `{"status":"ok"}`), nil
+			return fakeHTTPResponse(http.StatusOK, boardHealth), nil
 		}
 		return fakeHTTPResponse(http.StatusUnauthorized, `{"error":{"code":"unauthorized","message":"missing or invalid Bearer token"}}`), nil
 	})
@@ -171,7 +171,7 @@ func TestDoctorWarnsOnLooseConfigPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := doctorClient(func(r *http.Request) (*http.Response, error) {
-		return fakeHTTPResponse(http.StatusOK, `{"status":"ok"}`), nil
+		return fakeHTTPResponse(http.StatusOK, boardHealth), nil
 	})
 	var stdout, stderr bytes.Buffer
 	_, err := runWithEnv(

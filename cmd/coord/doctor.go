@@ -17,6 +17,8 @@ type doctorCheck struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
+	Reason string `json:"reason,omitempty"`
+	Next   string `json:"next,omitempty"`
 }
 
 // runDoctor checks the local setup end to end: config file, server
@@ -50,12 +52,36 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 
 	// 1. Config file.
 	cfg, cfgErr := readConfig(g.Config)
+	_, auto := automaticRunFor(g, cfg, envs)
+	continuity := "profile"
+	if auto {
+		continuity = "session"
+		if detectedHarnessSession(envs) == "" {
+			continuity = "process_only"
+		}
+	}
+	tools := []string{}
+	for _, tool := range mcpTools() {
+		tools = append(tools, tool.Name)
+	}
+	checks = append(checks, doctorCheck{Name: "build", OK: true, Detail: buildVersion() + " " + strings.Join(tools, ", ")}, doctorCheck{Name: "continuity", OK: true, Detail: continuity})
+	for _, scope := range []string{"global", "project"} {
+		targets, _ := resolveSkillInstallTargets(skillInstallOptions{agents: []string{"all"}, scope: scope}, envs)
+		for _, target := range targets {
+			status, _, err := installCoordinationSkill(target.Path, true, false)
+			if err != nil || status == "would-conflict" {
+				checks = append(checks, doctorCheck{Name: "skill", Detail: target.Agent + " " + scope + " differs or is unreadable", Reason: "skill_mismatch", Next: "Review local changes before refreshing the skill."})
+			}
+		}
+	}
 	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
 		checks = append(checks, doctorCheck{Name: "config", Detail: fmt.Sprintf("%s: unreadable: %v", g.Config, cfgErr)})
 		fail(2)
 	} else {
 		detail := ""
 		switch {
+		case auto && cfgErr != nil:
+			detail = "New session, no local profile yet"
 		case cfgErr != nil: // missing file
 			if envs["COORD_SERVER_URL"] != "" && envs["COORD_TOKEN"] != "" && envs["COORD_AGENT_ID"] != "" {
 				detail = fmt.Sprintf("%s: absent, running env-only (COORD_SERVER_URL/COORD_TOKEN/COORD_AGENT_ID)", g.Config)
@@ -68,7 +94,7 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 				detail += " (warning: readable beyond owner; chmod 600)"
 			}
 		}
-		ok := cfgErr == nil || (envs["COORD_SERVER_URL"] != "" && envs["COORD_TOKEN"] != "" && envs["COORD_AGENT_ID"] != "")
+		ok := auto || cfgErr == nil || (envs["COORD_SERVER_URL"] != "" && envs["COORD_TOKEN"] != "" && envs["COORD_AGENT_ID"] != "")
 		checks = append(checks, doctorCheck{Name: "config", OK: ok, Detail: detail})
 		if !ok {
 			fail(3)
@@ -82,25 +108,34 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		checks = append(checks, doctorCheck{Name: "server", Detail: fmt.Sprintf("no server URL: %s", strings.TrimPrefix(err.Error(), "error: "))})
 		fail(2)
 	} else {
-		status, _, _ := doJSON(context.Background(), client, probe, http.MethodGet, rc.Profile.ServerURL, "/healthz", nil, nil, "", "")
-		switch status {
-		case http.StatusOK:
+		source := g.ServerSource
+		if source == "" {
+			source = "profile"
+			if cfg.Profiles[rc.ProfileName].ServerURL == "" {
+				source = "automatic fallback"
+			}
+		}
+		dest := boardOrigin(rc.Profile.ServerURL) + " (" + source + ")"
+		if e := checkBoard(probe, rc.Profile.ServerURL); e != nil {
+			reason, _, _ := strings.Cut(e.Error(), ":")
+			checks = append(checks, doctorCheck{Name: "server", Reason: reason, Detail: dest + " " + e.Error(), Next: "Check the board URL and server version."})
+			fail(1)
+		} else {
 			serverUp = true
-			checks = append(checks, doctorCheck{Name: "server", OK: true, Detail: fmt.Sprintf("%s: reachable (healthz 200)", rc.Profile.ServerURL)})
-		case 0:
-			checks = append(checks, doctorCheck{Name: "server", Detail: fmt.Sprintf("%s: unreachable; start it (just start / just serve) and check the URL", rc.Profile.ServerURL)})
-			fail(1)
-		default:
-			checks = append(checks, doctorCheck{Name: "server", Detail: fmt.Sprintf("%s: unexpected healthz status %d", rc.Profile.ServerURL, status)})
-			fail(1)
+			checks = append(checks, doctorCheck{Name: "server", OK: true, Detail: dest + " agent-message-board v1"})
 		}
 	}
 
 	// 3. Agent identity (whoami with the active profile's token).
 	if !serverUp {
 		checks = append(checks, doctorCheck{Name: "identity", Detail: "skipped: server unreachable"})
+	} else if !rc.agentBound() {
+		checks = append(checks, doctorCheck{Name: "identity", Reason: "board_changed", Detail: "profile belongs to a different board", Next: "Select a matching profile."})
+		fail(3)
+	} else if rc.Profile.Token == "" && auto {
+		checks = append(checks, doctorCheck{Name: "identity", OK: true, Reason: "first_use", Detail: "Automatic registration available on first use.", Next: "Run coord brief."})
 	} else if rc.Profile.Token == "" {
-		checks = append(checks, doctorCheck{Name: "identity", Detail: fmt.Sprintf("profile %q has no token: run 'coord register --name NAME --server %s'", rc.ProfileName, rc.Profile.ServerURL)})
+		checks = append(checks, doctorCheck{Name: "identity", Detail: fmt.Sprintf("profile %q has no token: run 'coord register --name NAME --server %s'", rc.ProfileName, boardOrigin(rc.Profile.ServerURL))})
 		fail(3)
 	} else {
 		status, response, _ := doJSON(context.Background(), client, probe, http.MethodGet, rc.Profile.ServerURL, "/api/v1/agents/me", nil, nil, rc.Profile.Token, "")
@@ -117,7 +152,7 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 				checks = append(checks, doctorCheck{Name: "identity", OK: true, Detail: fmt.Sprintf("profile %q is %s (%s)", rc.ProfileName, me.Name, me.ID)})
 			}
 		case http.StatusUnauthorized, http.StatusForbidden:
-			checks = append(checks, doctorCheck{Name: "identity", Detail: "credential rejected (exit 3): token invalid or rotated — re-read the profile, 'coord token rotate' from a holder, or register a new identity; do not register over this profile"})
+			checks = append(checks, doctorCheck{Name: "identity", Reason: "credential_rejected", Next: "Ask the operator to repair this profile.", Detail: "credential rejected (exit 3), do not register over this profile"})
 			fail(3)
 		case 0:
 			checks = append(checks, doctorCheck{Name: "identity", Detail: "skipped: server unreachable"})
@@ -129,7 +164,7 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 	}
 
 	// 4. User binding (optional but recommended before registering agents).
-	if token := userToken(envs); token == "" {
+	if token := userToken(envs, rc.Profile.ServerURL); token == "" {
 		checks = append(checks, doctorCheck{Name: "user", OK: true, Detail: "no user credential: new agents will be unbound; 'coord user register --handle NAME' first if attribution matters"})
 	} else if !serverUp {
 		checks = append(checks, doctorCheck{Name: "user", Detail: "skipped: server unreachable"})
@@ -158,7 +193,7 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 	}
 
 	if g.JSON {
-		body, _ := json.Marshal(map[string]any{"checks": checks})
+		body, _ := json.Marshal(map[string]any{"checks": checks, "version": buildVersion(), "capabilities": tools, "continuity": continuity})
 		_, _ = stdout.Write(body)
 		_, _ = fmt.Fprintln(stdout)
 	} else {

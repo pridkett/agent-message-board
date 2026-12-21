@@ -32,7 +32,7 @@ func snippetServerURL(g globals, env []string) string {
 			return profile.ServerURL
 		}
 	}
-	return "http://localhost:8080"
+	return "http://localhost:17431"
 }
 
 func renderSnippet(server string) string {

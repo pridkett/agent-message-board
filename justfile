@@ -262,7 +262,7 @@ bootstrap:
 
 # Build and run the API server production-style, no Aspire.
 # Uses DATABASE_URL if set; otherwise derives it from POSTGRES_* environment variables.
-serve port='8080': build
+serve port='17431': build
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -n "${DATABASE_URL:-}" ]; then

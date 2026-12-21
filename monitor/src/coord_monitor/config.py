@@ -17,7 +17,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-DEFAULT_SERVER_URL = "http://localhost:8080"
+DEFAULT_SERVER_URL = "http://localhost:17431"
 
 # The monitor's identity is ALWAYS explicit, never ambient (ADR 0024 D1: an
 # assistant is an ordinary agent, and I-6: it never acts on its own output).

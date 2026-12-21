@@ -309,7 +309,7 @@ go in a file:
 ```bash
 mkdir -p ~/.config/coord-monitor
 cat > ~/.config/coord-monitor/env <<'EOF'
-COORD_SERVER_URL=http://localhost:8080
+COORD_SERVER_URL=http://localhost:17431
 COORD_MONITOR_MODEL_PROVIDER=anthropic
 COORD_MONITOR_MODEL_ID=claude-sonnet-4-5
 COORD_MONITOR_READ_ROOTS=/path/to/repo-a:/path/to/repo-b
@@ -661,7 +661,7 @@ without the prefix). Environment wins.
 | `COORD_MONITOR_MODEL_PROVIDER` | **required** | `anthropic`, `openai`, `gemini`, `bedrock`, `litellm`, `ollama`, … |
 | `COORD_MONITOR_MODEL_ID` | **required** | Model identifier. Never compiled in (I-7). |
 | `COORD_MONITOR_MODEL_PARAMS` | `{}` | JSON object of extra provider kwargs (sampling, timeouts). Not for credentials — use the provider's own `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `ANTHROPIC_API_KEY` / … |
-| `COORD_MONITOR_SERVER_URL` | `$COORD_SERVER_URL`, else `http://localhost:8080` | Board server. |
+| `COORD_MONITOR_SERVER_URL` | `$COORD_SERVER_URL`, else `http://localhost:17431` | Board server. |
 | `COORD_MONITOR_COORD_BIN` | `coord` | Path to the CLI. |
 | `COORD_MONITOR_COORD_PROFILE` | `coord-monitor` | `coord` profile holding the monitor's identity. Always passed as `--profile`; never left for the CLI to resolve. |
 | `COORD_MONITOR_COORD_CONFIG` | — | Alternate `coord` config file. |

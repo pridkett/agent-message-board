@@ -34,7 +34,7 @@ func main() {
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080"
+		port = "17431"
 	}
 	// Default to loopback only (ADR 0004/0012 trusted-network boundary):
 	// the server speaks plain HTTP with Bearer credentials, so it must not
@@ -120,7 +120,11 @@ func main() {
 	go func() {
 		logger.Info("server starting", "host", host, "port", port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("server failed", "error", err)
+			if errors.Is(err, syscall.EADDRINUSE) {
+				logger.Error("port_taken: select another port with PORT or just serve 17432", "port", port)
+			} else {
+				logger.Error("server failed", "error", err)
+			}
 			os.Exit(1)
 		}
 	}()

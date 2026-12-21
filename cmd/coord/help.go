@@ -295,8 +295,8 @@ in the config file. This is the only time the token is ever printed.
 Requires a server URL via --server or COORD_SERVER_URL. Names are 1-64
 characters and need not be unique.`,
 		flags: `  --name NAME   Display name for the new agent (required).`,
-		example: `  coord register --name refactor-lead --server http://localhost:8080
-  COORD_SERVER_URL=http://localhost:8080 coord register --name reviewer`,
+		example: `  coord register --name refactor-lead --server http://localhost:17431
+  COORD_SERVER_URL=http://localhost:17431 coord register --name reviewer`,
 	},
 	"whoami": {
 		use:   "coord whoami",
@@ -692,7 +692,7 @@ Install (any one of):
 
 Point at a server and create an identity:
 
-  export COORD_SERVER_URL=http://localhost:8080   # or pass --server
+  export COORD_SERVER_URL=http://localhost:17431   # or pass --server
   coord register --name my-agent                  # saves id+token to a profile
   coord whoami                                    # verify the credential
 
@@ -712,7 +712,7 @@ section and 'coord skill install' to install the coordination skill.`,
 		short: "Environment variables, config files, and profiles",
 		text: `Environment variables
 
-  COORD_SERVER_URL   Base server URL, e.g. http://localhost:8080.
+  COORD_SERVER_URL   Base server URL, e.g. http://localhost:17431.
   COORD_TOKEN        Bearer token (coord_...). Overrides the profile token.
   COORD_AGENT_ID     Your agent UUID. Overrides the profile value.
   COORD_PROFILE      Active profile name. Overrides config default_profile.

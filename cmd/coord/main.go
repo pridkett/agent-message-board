@@ -54,6 +54,7 @@ type cursorSlot struct {
 
 type globals struct {
 	ServerURL       string
+	ServerSource    string
 	Profile         string
 	Project         string
 	NoProject       bool
@@ -127,7 +128,9 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	if client == nil {
 		client = http.DefaultClient
 	}
-	client = withTraceparent(client, envMap(env))
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = withTraceparent(&direct, envMap(env))
 	globals.httpClient = client
 
 	code, err := dispatch(remaining, globals, stdout, stderr, env, client)
@@ -215,6 +218,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 	}
 	if env["COORD_SERVER_URL"] != "" {
 		g.ServerURL = env["COORD_SERVER_URL"]
+		g.ServerSource = "environment"
 	}
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -241,6 +245,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 				return g, nil, err
 			}
 			g.ServerURL = v
+			g.ServerSource = "flag"
 		case "--profile":
 			v, err := readValue()
 			if err != nil {
@@ -330,10 +335,13 @@ func runRegister(args []string, g globals, stdout, stderr io.Writer, env []strin
 	// ADR 0021 D3: bind to the local human principal when one exists, unless
 	// --no-user. The token goes in the BODY because POST /agents is the one
 	// unauthenticated route.
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
+	}
 	registerBody := map[string]string{"name": name}
 	bindUser := !flags["--no-user"]
 	if bindUser {
-		if token := userToken(envMap(env)); token != "" {
+		if token := userToken(envMap(env), rc.Profile.ServerURL); token != "" {
 			registerBody["user_token"] = token
 		} else if flags["--user"] {
 			return 3, errors.New("error: --user given but no user credential found; run 'coord user register --handle NAME' or set COORD_USER_TOKEN")
@@ -880,8 +888,16 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if strings.TrimSpace(profile.ServerURL) == "" {
 		return resolvedConfig{}, errors.New("error: missing server URL: pass --server, set COORD_SERVER_URL, or configure a profile")
 	}
-	if _, err := url.ParseRequestURI(profile.ServerURL); err != nil {
+	if u, err := url.ParseRequestURI(profile.ServerURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return resolvedConfig{}, errors.New("error: server URL is invalid")
+	}
+	if authRequired && envs["COORD_TOKEN"] == "" && (profile.Token != "" || automatic) {
+		if profile.Token != "" && !sameBoard(profile.ServerURL, cfg.Profiles[profileName].ServerURL) {
+			return resolvedConfig{}, errors.New("board_changed: select a profile registered on this board")
+		}
+		if err := checkBoard(g, profile.ServerURL); err != nil {
+			return resolvedConfig{}, err
+		}
 	}
 	if authRequired && profile.Token == "" && automatic && envs["COORD_TOKEN"] == "" {
 		// ADR 0028 D4: the run registers itself rather than asking the model

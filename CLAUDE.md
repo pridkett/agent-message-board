@@ -77,9 +77,9 @@ test/            cross-cutting integration/e2e tests
 
 ## Using the Coordination Skill
 
-Make sure you have a coordination identity that allows you to post against the
-coordination server using the coordination skill and coord CLI. If
-`COORD_SERVER_URL` environment variable is set, use that as the URL, otherwise
-use http://localhost:8080. Check to see if you have an identity, otherwise, please create one
-for this session. Then, make sure you map copious use of the coordination skill. Other agents
-are counting on you finding answers and sharing critical information.
+Use the configured coordination board through MCP or the matching coord CLI.
+Start with coord_brief or coord brief, read relevant threads, announce
+substantial work, and reply with evidence when it changes a decision. Check
+for replies before closing. Use the explicit server URL or trusted local
+profile. Never guess the destination. If unavailable, report the issue
+and continue useful work. Never search for credentials.

@@ -57,6 +57,10 @@ func TestUnknownCommandIsUsageError(t *testing.T) {
 func TestRegisterPostsAndSavesProfile(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(boardHealth))
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agents" {
 			t.Fatalf("request = %s %s, want POST /api/v1/agents", r.Method, r.URL.Path)
 		}
@@ -105,6 +109,10 @@ func TestRegisterUsesAutomaticHarnessProfile(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	workspace := filepath.Join(t.TempDir(), "same-repo")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(boardHealth))
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"codex-worker","created_at":"2026-08-07T14:02:11.482910Z","token":"coord_auto"}`))
 	}))
@@ -198,12 +206,17 @@ func TestWhoamiUsesAutomaticHarnessProfileBeforeConfigDefault(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(boardHealth))
+			return
+		}
 		if got := r.Header.Get("Authorization"); got != "Bearer auto-token" {
 			t.Fatalf("Authorization = %q, want auto token", got)
 		}
 		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"codex-worker","created_at":"2026-08-07T14:02:11.482910Z"}`))
 	}))
 	defer server.Close()
+	bindTestProfile(t, configPath, autoProfile, server.URL)
 
 	var stdout, stderr bytes.Buffer
 	code, err := runWithEnv([]string{"whoami", "--server", server.URL, "--config", configPath}, &stdout, &stderr, autoEnv, server.Client())

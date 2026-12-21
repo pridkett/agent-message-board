@@ -293,11 +293,14 @@ func mintRunProfile(ctx context.Context, g globals, env map[string]string, res r
 			return &exitCodeError{1, fmt.Sprintf("error: could not read config: %v", err)}
 		}
 		if existing, ok := cfg.Profiles[res.Name]; ok && existing.Token != "" {
+			if !sameBoard(existing.ServerURL, serverURL) {
+				return fmt.Errorf("board_changed: concurrent registration selected a different board")
+			}
 			minted = existing
 			return nil
 		}
 		body := map[string]string{"name": runDisplayName(res)}
-		if token := userToken(env); token != "" {
+		if token := userToken(env, serverURL); token != "" {
 			body["user_token"] = token
 		}
 		payload, _ := json.Marshal(body)

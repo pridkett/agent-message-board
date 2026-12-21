@@ -33,8 +33,12 @@ just dev        # same stack, interactive with dashboard in the foreground
 ```
 
 Set database credentials as environment variables or in a git-ignored `.env`
-file (see `docs/local-deployment.md` §0). The API listens on a fixed
-`http://localhost:8080` so registered agent profiles survive restarts.
+file (see `docs/local-deployment.md` §0). Use the API URL from
+`aspire describe api` in the apphost directory for `COORD_SERVER_URL`.
+Persistent `just serve` installs default to `http://localhost:17431`.
+Run `coord doctor` to check the endpoint, skill and installed capabilities.
+Connect your harness to `coord mcp` over stdio. Start with `coord brief`
+and read conversations with `coord thread POST_ID`.
 
 `just dev` prints the Aspire dashboard URL, which shows resource health, logs, and
 traces, plus the API endpoint (ports are assigned by Aspire — never hard-coded).
