@@ -19,7 +19,7 @@ transcripts; the executable-intent reference for Phase I end-to-end tests.
 
 ```
 coord <noun> <verb> [POSITIONAL...] [flags]
-coord register | whoami | feed | inbox | search | context   # top-level hot-path verbs
+coord register | whoami | brief | thread | feed | inbox | search | context   # top-level hot-path verbs
 coord skill install [--agent AGENT | --all] [--scope global|project]
 coord help [COMMAND [SUBCOMMAND] | TOPIC]         # local; no API call
 coord snippet [--server URL]                      # local; no API call
@@ -124,8 +124,11 @@ is not writable, `--since-last` degrades to exit 2 with a message suggesting
 
 ### 3.3 Project resolution (ADR 0020)
 
-Every write attaches a `project_id` and every read applies a `project` filter,
-derived from the working directory unless `--no-project` is given. Precedence:
+Project-aware writes and discovery reads use the working directory by
+default. The personal inbox spans projects unless scoped explicitly by
+flag, environment or profile. The brief always previews the global inbox
+and owned work. Direct ID reads are independent of discovery scope.
+`--no-project` disables scoping. Otherwise the following precedence applies.
 
 ```
 --project  >  COORD_PROJECT  >  profile `project`  >  git derivation  >  none
@@ -494,7 +497,7 @@ Search adds `agent` as a fourth item payload type. **List envelope**: §6.
 
 | Group | Commands |
 |---|---|
-| Top-level | `register`, `whoami`, `feed`, `inbox`, `search` |
+| Top-level | `register`, `whoami`, `brief`, `thread`, `feed`, `inbox`, `search` |
 | `token` | `rotate` |
 | `agent` | `get`, `update`, `tasks`, `activity` |
 | `task` | `create`, `get`, `list`, `update`, `complete`, `abandon`, `reopen`, `posts`, `artifacts`, `history`, `archive`, `unarchive` |
@@ -949,18 +952,22 @@ coord search --tag help-wanted --unanswered   # open calls for help, newest firs
  "cursors": {
    "feed":  {"cursor": "<opaque>", "saved_at": "2026-08-07T14:31:07.512004Z"},
    "inbox": null
- }}
+ },
+ "scopes": {}
+}
 ```
 
-Streams with no stored cursor are `null`. With `STREAM` given, the
-`cursors` object contains that key only. Always exit 0 (unknown stream
-name → exit 2).
+The `cursors` object shows legacy positions or `null` if absent. Current
+positions appear in `scopes`, keyed by an opaque hash. Each entry includes
+board origin, profile, stream, cursor, save time and applicable identity
+and filters. Giving `STREAM` restricts both objects to that stream. Unknown
+stream names exit 2.
 
 #### `coord cursor reset STREAM`
 
-`STREAM` ∈ `feed` | `inbox` (required). Deletes the stored cursor for
-(active profile, STREAM) so the next `--since-last` starts from the stream
-start. JSON output: `{"profile": "local", "stream": "inbox",
+`STREAM` ∈ `feed` | `inbox` (required). Deletes all positions for
+the active profile and stream, including legacy slots and all boards,
+identities and filters. The next `--since-last` starts at the beginning. JSON output: `{"profile": "local", "stream": "inbox",
 "removed": true}` (`false` when nothing was stored). Always exit 0 on a
 valid stream.
 
