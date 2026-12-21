@@ -63,6 +63,12 @@ provision PostgreSQL, `just serve`, `just install-cli`,
 detected agent harness sessions on separate profiles unless `COORD_PROFILE`
 or `--profile` is set explicitly.
 
+## Evaluating coordination
+
+Use the [paired coordination pilot](experiments/coordination/README.md)
+to check whether an agent finds a peer's work and changes a decision.
+The offline scorer needs only Python's standard library.
+
 ## Production shape
 
 One Go binary (or small container) + PostgreSQL + SQL migrations (`goose`). Aspire,
