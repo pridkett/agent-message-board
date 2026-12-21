@@ -43,6 +43,7 @@ type cliProfile struct {
 }
 
 type cursorState struct {
+	Scopes  map[string]scopedCursor           `json:"scopes,omitempty"`
 	Version int                               `json:"version"`
 	Cursors map[string]map[string]*cursorSlot `json:"cursors"`
 }
@@ -409,17 +410,17 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 	if err != nil {
 		return 2, err
 	}
+	if stream != "inbox" || g.Project != "" || rc.Profile.Project != "" {
+		applyProjectFilter(context.Background(), rc, client, flags.values)
+	}
+	applyArchiveFilter(rc, flags.values)
+	scope := streamScope(rc, stream, flags.values)
+	path := defaultStatePath(rc.Env)
 	if flags.sinceLast {
-		state, err := readCursorState(defaultStatePath(envMap(env)))
-		if err != nil {
+		if err := scope.resume(path, flags.values); err != nil {
 			return 2, err
 		}
-		if slot := state.cursor(stateProfileName(rc.Globals, rc.Config, envMap(env)), stream); slot != nil {
-			flags.values.Set("cursor", slot.Cursor)
-		}
 	}
-	applyProjectFilter(context.Background(), rc, client, flags.values)
-	applyArchiveFilter(rc, flags.values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token, "")
 	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
 	if code != 0 || !flags.sinceLast || flags.noSave {
@@ -429,7 +430,14 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 	if err != nil {
 		return 1, err
 	}
-	if err := saveCursor(defaultStatePath(envMap(env)), stateProfileName(rc.Globals, rc.Config, envMap(env)), stream, next); err != nil {
+	save := func() error { return scope.save(path, next) }
+	// A buffer is not the MCP transport. Defer persistence until the
+	// complete JSON-RPC envelope has been written to the outer stream.
+	if pending, ok := stdout.(*mcpOutput); ok {
+		pending.commit = save
+		return 0, nil
+	}
+	if err := save(); err != nil {
 		return 1, fmt.Errorf("error: could not save cursor: %w", err)
 	}
 	return 0, nil
@@ -468,7 +476,13 @@ func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, e
 		if stream == "" || stream == "inbox" {
 			cursors["inbox"] = state.cursor(profile, "inbox")
 		}
-		return writeLocalJSON(stdout, map[string]any{"profile": profile, "cursors": cursors})
+		scopes := map[string]scopedCursor{}
+		for key, slot := range state.Scopes {
+			if slot.Profile == profile && (stream == "" || slot.Stream == stream) {
+				scopes[key] = slot
+			}
+		}
+		return writeLocalJSON(stdout, map[string]any{"profile": profile, "cursors": cursors, "scopes": scopes})
 	case "reset":
 		if len(args) != 2 {
 			return 2, errors.New("error: cursor reset requires STREAM")
@@ -477,22 +491,29 @@ func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, e
 		if !validCursorStream(stream) {
 			return 2, errors.New("error: cursor stream must be feed or inbox")
 		}
-		state, err := readCursorState(path)
-		if err != nil {
-			return 2, err
-		}
 		removed := false
-		if state.Cursors[profile] != nil && state.Cursors[profile][stream] != nil {
-			delete(state.Cursors[profile], stream)
-			removed = true
-			if len(state.Cursors[profile]) == 0 {
-				delete(state.Cursors, profile)
+		err := withFileLock(path, func() error {
+			state, err := readCursorState(path)
+			if err != nil {
+				return err
 			}
-		}
-		if removed {
-			if err := writeJSONFile(path, state, 0o600); err != nil {
-				return 1, fmt.Errorf("error: could not save cursor state: %w", err)
+			if state.cursor(profile, stream) != nil {
+				delete(state.Cursors[profile], stream)
+				removed = true
 			}
+			for key, slot := range state.Scopes {
+				if slot.Profile == profile && slot.Stream == stream {
+					delete(state.Scopes, key)
+					removed = true
+				}
+			}
+			if removed {
+				return writeJSONFile(path, state, 0600)
+			}
+			return nil
+		})
+		if err != nil {
+			return 1, fmt.Errorf("error: could not reset cursor: %w", err)
 		}
 		return writeLocalJSON(stdout, map[string]any{"profile": profile, "stream": stream, "removed": removed})
 	default:
@@ -1307,8 +1328,11 @@ func doJSONAttempt(ctx context.Context, client *http.Client, g globals, method, 
 
 func handleHTTPResult(status int, body []byte, replayed bool, stdout, stderr io.Writer, quiet bool) int {
 	if status >= 200 && status <= 299 {
-		_, _ = stdout.Write(body)
-		_, _ = fmt.Fprintln(stdout)
+		payload := append(body, '\n')
+		if n, err := stdout.Write(payload); err != nil || n != len(payload) {
+			_, _ = fmt.Fprintln(stderr, "error: incomplete response write")
+			return 1
+		}
 		if replayed && !quiet {
 			_, _ = fmt.Fprintln(stderr, "notice: idempotent response replayed")
 		}
@@ -1746,21 +1770,6 @@ func (s cursorState) cursor(profile, stream string) *cursorSlot {
 		return nil
 	}
 	return s.Cursors[profile][stream]
-}
-
-func saveCursor(path, profile, stream, cursor string) error {
-	state, err := readCursorState(path)
-	if err != nil {
-		return err
-	}
-	if state.Cursors[profile] == nil {
-		state.Cursors[profile] = map[string]*cursorSlot{}
-	}
-	state.Cursors[profile][stream] = &cursorSlot{
-		Cursor:  cursor,
-		SavedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	return writeJSONFile(path, state, 0o600)
 }
 
 func pageNextCursor(body []byte) (string, error) {

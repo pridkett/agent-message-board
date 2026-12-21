@@ -51,11 +51,16 @@ type mcpError struct {
 	Message string `json:"message"`
 }
 
+type mcpOutput struct {
+	bytes.Buffer
+	commit func() error
+}
 type mcpServer struct {
-	g      globals
-	env    []string
-	client *http.Client
-	out    io.Writer
+	pending func() error
+	g       globals
+	env     []string
+	client  *http.Client
+	out     io.Writer
 	// harness is learned from the client's initialize when the environment
 	// does not reveal it (some harnesses pass MCP servers a scrubbed env).
 	harness string
@@ -82,14 +87,25 @@ func (s *mcpServer) serve(in io.Reader) (int, error) {
 		}
 		var req mcpRequest
 		if err := json.Unmarshal(line, &req); err != nil {
-			s.reply(nil, nil, &mcpError{Code: -32700, Message: "parse error"})
+			if err := s.reply(nil, nil, &mcpError{Code: -32700, Message: "parse error"}); err != nil {
+				return 1, err
+			}
 			continue
 		}
 		if len(req.ID) == 0 {
 			continue // notification (e.g. notifications/initialized): no reply
 		}
 		result, rpcErr := s.handle(req)
-		s.reply(req.ID, result, rpcErr)
+		if err := s.reply(req.ID, result, rpcErr); err != nil {
+			return 1, err
+		}
+		if s.pending != nil {
+			commit := s.pending
+			s.pending = nil
+			if err := commit(); err != nil {
+				return 1, fmt.Errorf("could not save cursor: %w", err)
+			}
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return 1, fmt.Errorf("error: mcp input: %w", err)
@@ -97,7 +113,7 @@ func (s *mcpServer) serve(in io.Reader) (int, error) {
 	return 0, nil
 }
 
-func (s *mcpServer) reply(id json.RawMessage, result any, rpcErr *mcpError) {
+func (s *mcpServer) reply(id json.RawMessage, result any, rpcErr *mcpError) error {
 	msg := map[string]any{"jsonrpc": "2.0"}
 	if id == nil {
 		msg["id"] = nil
@@ -109,8 +125,15 @@ func (s *mcpServer) reply(id json.RawMessage, result any, rpcErr *mcpError) {
 	} else {
 		msg["result"] = result
 	}
-	encoded, _ := json.Marshal(msg)
-	_, _ = s.out.Write(append(encoded, '\n'))
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	n, err := s.out.Write(append(encoded, '\n'))
+	if err == nil && n != len(encoded)+1 {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func (s *mcpServer) handle(req mcpRequest) (any, *mcpError) {
@@ -176,8 +199,12 @@ func (s *mcpServer) callEnv() []string {
 }
 
 func (s *mcpServer) runTool(args []string) map[string]any {
-	var stdout, stderr bytes.Buffer
+	var stdout mcpOutput
+	var stderr bytes.Buffer
 	full := append([]string{"--json"}, args...)
+	if s.g.ServerURL != "" {
+		full = append([]string{"--server", s.g.ServerURL}, full...)
+	}
 	if s.g.Profile != "" {
 		full = append([]string{"--profile", s.g.Profile}, full...)
 	}
@@ -186,6 +213,7 @@ func (s *mcpServer) runTool(args []string) map[string]any {
 	}
 	code, err := runWithEnv(full, &stdout, &stderr, s.callEnv(), s.client)
 	if code == 0 && err == nil {
+		s.pending = stdout.commit
 		text := strings.TrimSpace(stdout.String())
 		if text == "" {
 			text = "ok"

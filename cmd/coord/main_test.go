@@ -598,7 +598,7 @@ func TestSkillInstallDoesNotOverwriteDifferentContentWithoutForce(t *testing.T) 
 	}
 }
 
-func TestFeedSinceLastUsesEnvProfileCursor(t *testing.T) {
+func TestFeedSinceLastReplaysUnscopedLegacyCursor(t *testing.T) {
 	home := t.TempDir()
 	statePath := filepath.Join(home, ".local", "state", "coord", "cursors.json")
 	if err := writeJSONFile(statePath, cursorState{
@@ -612,8 +612,8 @@ func TestFeedSinceLastUsesEnvProfileCursor(t *testing.T) {
 		t.Fatalf("write state: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("cursor"); got != "stored-env-cursor" {
-			t.Fatalf("cursor = %q, want stored-env-cursor", got)
+		if got := r.URL.Query().Get("cursor"); got != "" {
+			t.Fatalf("cursor = %q, want replay from start", got)
 		}
 		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"next-env-cursor","has_more":false}`))
 	}))

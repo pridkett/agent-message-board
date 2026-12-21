@@ -248,3 +248,48 @@ func decodeJSON(t *testing.T, data []byte, dst any) {
 		t.Fatalf("decode JSON %s: %v", string(data), err)
 	}
 }
+
+func TestScopedInboxAgainstRealAPI(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL}
+	call := func(profile string, args ...string) []byte {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code, err := runWithEnv(append([]string{"--profile", profile}, args...), &out, &diag, env, server.Client())
+		if err != nil || code != 0 {
+			t.Fatal(args, code, err, diag.String())
+		}
+		return out.Bytes()
+	}
+	call("sender", "register", "--name", "sender")
+	for _, order := range [][]string{{"first", "second"}, {"second", "first"}} {
+		reader := "reader-" + order[0]
+		var me struct{ ID string }
+		decodeJSON(t, call(reader, "register", "--name", reader), &me)
+		for _, project := range order {
+			call("sender", "post", "create", "--project", project, "--body", project, "--mention", me.ID)
+		}
+		makeFeedVisible(t, db)
+		check := func(want string, args ...string) {
+			t.Helper()
+			var page struct {
+				Items []struct{ Post struct{ Body string } }
+			}
+			decodeJSON(t, call(reader, append([]string{"inbox", "--since-last", "--limit", "1"}, args...)...), &page)
+			if want == "" && len(page.Items) == 0 {
+				return
+			}
+			if len(page.Items) != 1 || page.Items[0].Post.Body != want {
+				t.Fatalf("expected %q, got %+v", want, page)
+			}
+		}
+		check(order[1], "--project", order[1])
+		check(order[0], "--no-save")
+		check(order[0])
+		check(order[1])
+		check("")
+		check(order[0], "--project", order[0])
+	}
+}
