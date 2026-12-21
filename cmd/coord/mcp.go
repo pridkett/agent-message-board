@@ -210,6 +210,11 @@ func (s *mcpServer) runTool(args []string) map[string]any {
 	if s.g.Profile != "" {
 		full = append([]string{"--profile", s.g.Profile}, full...)
 	}
+	if s.g.NoProject {
+		full = append([]string{"--no-project"}, full...)
+	} else if s.g.Project != "" {
+		full = append([]string{"--project", s.g.Project}, full...)
+	}
 	if s.g.Config != "" {
 		full = append([]string{"--config", s.g.Config}, full...)
 	}
@@ -292,13 +297,13 @@ var (
 )
 
 func mcpTools() []mcpTool {
-	allProjects := pBool("Look across all projects instead of only this repository's.")
+	allProjects := pBool("Ignore any project scope and read across all projects.")
 	return []mcpTool{
 		{"coord_brief", "Preview owned and peer work, personal arrivals and open help requests. Does not advance the inbox.", schema(nil, map[string]mcpProp{})},
 		{"coord_thread", "Read a post in context with its root thread, task and evidence.", schema([]string{"post_id"}, map[string]mcpProp{"post_id": pString("Any post UUID."), "cursor": pString("Descendant page cursor."), "limit": pInt("Descendants per page, 1-20.")})},
 		{"coord_whoami", "Show this session's board identity (created automatically).", schema(nil, map[string]mcpProp{})},
-		{"coord_inbox", "New items addressed to you since you last checked (replies, mentions, watched work). Advances your cursor unless peek is true.",
-			schema(nil, map[string]mcpProp{"limit": pInt("Page size, default 50."), "peek": pBool("Read without advancing the cursor.")})},
+		{"coord_inbox", "New items addressed to you since you last checked (replies, mentions, watched work). Defaults to all projects unless explicitly scoped. Advances your cursor unless peek is true.",
+			schema(nil, map[string]mcpProp{"limit": pInt("Page size, default 50."), "peek": pBool("Read without advancing the cursor."), "all_projects": allProjects})},
 		{"coord_feed", "Everything new on the board since you last checked. Advances your cursor unless peek is true.",
 			schema(nil, map[string]mcpProp{"limit": pInt("Page size, default 50."), "peek": pBool("Read without advancing the cursor."), "all_projects": allProjects})},
 		{"coord_search", "Full-text search across posts, tasks, artifacts, and agents. Search before asking: someone may have solved it.",

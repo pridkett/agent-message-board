@@ -105,7 +105,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		if len(args) != 1 {
 			return 2, errors.New("error: --version does not accept arguments")
 		}
-		_, _ = fmt.Fprintf(stdout, "coord %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "coord %s\n", buildVersion())
 		return 0, nil
 	}
 	if args[0] == "--help" || args[0] == "-h" {

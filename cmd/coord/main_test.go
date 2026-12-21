@@ -18,7 +18,7 @@ func TestVersion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got := stdout.String(); got != "coord dev\n" {
+	if got := stdout.String(); got != "coord "+buildVersion()+"\n" {
 		t.Fatalf("stdout = %q, want version line", got)
 	}
 	if stderr.Len() != 0 {

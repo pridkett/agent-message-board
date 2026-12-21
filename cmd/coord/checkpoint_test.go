@@ -72,3 +72,23 @@ func TestCheckpointAfterCompleteOutput(t *testing.T) {
 		t.Fatal("reset failed")
 	}
 }
+
+func TestMCPProjectScopeAndAllProjectsOverride(t *testing.T) {
+	const project = "0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f"
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=http://board.test", "COORD_PROFILE=test", "COORD_TOKEN=fixture"}
+	var reads []string
+	client := doctorClient(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		reads = append(reads, q.Get("project")+"/"+q.Get("cursor"))
+		return fakeHTTPResponse(200, `{"items":[],"next_cursor":"after","has_more":false}`), nil
+	})
+	s := mcpServer{g: globals{Project: project}, out: io.Discard, env: env, client: client}
+	for i, args := range []string{"{}", `{"all_projects":true}`, "{}", `{"all_projects":true}`} {
+		if code, err := s.serve(strings.NewReader(toolCall(i+1, "coord_inbox", args))); code != 0 || err != nil {
+			t.Fatal(code, err)
+		}
+	}
+	if strings.Join(reads, ",") != project+"/,/,"+project+"/after,/after" {
+		t.Fatalf("unexpected project/cursor pairs: %q", reads)
+	}
+}

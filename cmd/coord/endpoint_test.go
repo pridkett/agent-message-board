@@ -52,3 +52,23 @@ func TestDoctorAutomaticFirstUse(t *testing.T) {
 		t.Fatal(code, err, b.String())
 	}
 }
+
+func TestStoredIdentityStaysOnOriginalBoard(t *testing.T) {
+	run, cfg := newRunFixture(t)
+	original := newFakeBoard(t)
+	whoamiID(t, original, cfg, run.env(original.URL))
+	client := doctorClient(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
+			t.Fatalf("foreign endpoint received %s", r.URL.Path)
+		}
+		return fakeHTTPResponse(200, boardHealth), nil
+	})
+	for _, command := range []string{"whoami", "doctor"} {
+		var out bytes.Buffer
+		code, err := runWithEnv([]string{"--config", cfg, "--json", command}, &out, io.Discard, run.env("https://other.test"), client)
+		changed := strings.Contains(out.String(), "board_changed") || (err != nil && strings.Contains(err.Error(), "board_changed"))
+		if code == 0 || !changed {
+			t.Fatalf("%s: code %d err %v output %s", command, code, err, out.String())
+		}
+	}
+}
