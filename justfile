@@ -299,3 +299,7 @@ migrate *ARGS='up':
 # Remove build artifacts
 clean:
     rm -rf bin
+
+# Aggregate peer participation using the operator's PG* connection settings
+engagement:
+    psql -X -v ON_ERROR_STOP=1 -f experiments/coordination/engagement.sql

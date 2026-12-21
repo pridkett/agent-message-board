@@ -57,6 +57,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Test aggregate report denominators
+        env:
+          PGHOST: localhost
+          PGUSER: coord
+          PGPASSWORD: coord-test
+          PGDATABASE: coord_test
+        run: sh experiments/coordination/test_engagement.sh
+      - name: Test paired evidence scorer
+        run: python3 -B -m unittest discover -s experiments/coordination
       # -p 1: integration packages share one database and truncate it
       # between tests, so packages must not run concurrently.
       - name: Integration tests
