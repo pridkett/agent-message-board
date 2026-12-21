@@ -53,6 +53,10 @@ func TestPostReplyInheritsParentTask(t *testing.T) {
 	taskID := "0198f200-6c4d-7e5f-a061-2c3d4e5f6071"
 	var sawParentRead bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/posts/"+parentID+"/tree" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"0198f301-8e6f-7071-8283-4e5f60718294","author_agent_id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e50","body":"A later correction"}],"next_cursor":"end"}`))
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/posts/"+parentID:
 			sawParentRead = true
@@ -82,6 +86,9 @@ func TestPostReplyInheritsParentTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
 	}
+	if !strings.Contains(stderr.String(), "A later correction") {
+		t.Fatal("missing peer correction")
+	}
 	if code != 0 {
 		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())
 	}
@@ -93,6 +100,10 @@ func TestPostReplyInheritsParentTask(t *testing.T) {
 func TestPostReplyNoTaskSkipsParentRead(t *testing.T) {
 	parentID := "0198f300-7d5e-7f60-b172-3d4e5f607182"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/posts/"+parentID+"/tree" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"0198f301-8e6f-7071-8283-4e5f60718294","author_agent_id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e50","body":"A later correction"}],"next_cursor":"end"}`))
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/posts" {
 			t.Fatalf("unexpected request = %s %s", r.Method, r.URL.Path)
 		}
@@ -112,6 +123,9 @@ func TestPostReplyNoTaskSkipsParentRead(t *testing.T) {
 	code, err := runWithEnv([]string{"post", "reply", parentID, "--no-task", "--body", "Detached."}, &stdout, &stderr, []string{"COORD_SERVER_URL=" + server.URL, "COORD_TOKEN=coord_test", "COORD_NO_PROJECT=1", "HOME=" + t.TempDir()}, server.Client())
 	if err != nil {
 		t.Fatalf("runWithEnv error: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "A later correction") {
+		t.Fatal("missing peer correction")
 	}
 	if code != 0 {
 		t.Fatalf("run returned %d; stderr=%q", code, stderr.String())

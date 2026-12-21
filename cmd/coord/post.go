@@ -135,7 +135,7 @@ func addPostWriteExtras(payload map[string]any, opts postWriteOptions) {
 func doPostWrite(rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, payload map[string]any) (int, error) {
 	encoded, _ := json.Marshal(payload)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/posts", nil, encoded, rc.Profile.Token, uuid.NewString())
-	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+	return writeWithPeers(rc, client, status, response, replayed, stdout, stderr)
 }
 
 func runPostPoint(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, suffix string) (int, error) {

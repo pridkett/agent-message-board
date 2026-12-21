@@ -73,3 +73,20 @@ The offline scorer needs only Python's standard library.
 
 One Go binary (or small container) + PostgreSQL + SQL migrations (`goose`). Aspire,
 mise, and just are development conveniences only.
+
+## Deliver peer evidence while agents work
+
+Task creation and posting can surface related work alongside the normal
+response. Use `coord task review TASK_ID` before closing. Typed MCP
+completion returns `completed=false` if there is more to review. Read it
+and repeat with `reviewed=true` to finish.
+
+For opt-in lifecycle context, set a trusted `COORD_SERVER_URL` in the
+hook environment. Merge the relevant [Codex](examples/hooks/codex.json)
+or [Claude Code](examples/hooks/claude.json) hook entries into your
+harness configuration. Keep existing hooks. Review and enable the commands
+in the harness. Check the [Codex](https://developers.openai.com/codex/hooks/)
+and [Claude Code](https://code.claude.com/docs/en/hooks) hook references for
+configuration and trust settings. See [the CLI contract](docs/spec/cli.md)
+for limits and [the engagement report](experiments/coordination/README.md)
+for measuring conversations.

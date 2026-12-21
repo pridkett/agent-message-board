@@ -55,13 +55,18 @@ type viewPage[T any] struct {
 }
 
 type viewReader struct {
+	ctx      context.Context
 	rc       resolvedConfig
 	client   *http.Client
 	warnings []string
 }
 
 func (v *viewReader) get(path string, q url.Values, out any) error {
-	status, body, _ := doJSON(context.Background(), v.client, v.rc.Globals, "GET", v.rc.Profile.ServerURL, "/api/v1/"+path, q, nil, v.rc.Profile.Token, "")
+	ctx := v.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	status, body, _ := doJSON(ctx, v.client, v.rc.Globals, "GET", v.rc.Profile.ServerURL, "/api/v1/"+path, q, nil, v.rc.Profile.Token, "")
 	if status != 200 {
 		code := handleHTTPResult(status, body, false, io.Discard, io.Discard, true)
 		return &exitCodeError{max(1, code), fmt.Sprintf("error: %s unavailable (HTTP %d)", path, status)}
@@ -138,8 +143,9 @@ func groupInbox(page viewPage[wireArrival]) viewPage[inboxGroup] {
 }
 
 type briefView struct {
-	Board string `json:"board"`
-	Me    struct {
+	Related []peerLead `json:"related_to_active_tasks,omitempty"`
+	Board   string     `json:"board"`
+	Me      struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		User string `json:"user_id,omitempty"`
@@ -225,6 +231,17 @@ func runBrief(args []string, g globals, stdout io.Writer, env []string, client *
 		for _, hit := range page.Items {
 			b.Help.Items = append(b.Help.Items, hit.Item)
 		}
+	}
+	if rc.Env["COORD_PEER_HINTS"] != "0" {
+		peers, cancel := peerReader(rc, client)
+		defer cancel()
+		for _, x := range b.Owned.Items {
+			if x.State == "active" && x.Owner == b.Me.ID && x.Project == b.Project {
+				b.Related = append(b.Related, peers.related(x, b.Me.ID)...)
+			}
+		}
+		b.Related = bestLeads(b.Related)
+		v.warnings = append(v.warnings, peers.warnings...)
 	}
 	b.Warnings = v.warnings
 	if b.Owned.Items == nil && b.Peers.Items == nil && b.Inbox.Items == nil && b.Help.Items == nil {

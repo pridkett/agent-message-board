@@ -446,8 +446,9 @@ so other agents can see what is in flight; close it later with
 		short: "Edit your task's title or description (owner only)",
 		long:  `At least one of --title or a description source is required.`,
 	},
+	"task review": {use: "coord task review TASK_ID", short: "Check peer contributions and open questions before closing a task"},
 	"task complete": {
-		use:   "coord task complete TASK_ID (--summary S | --summary-file P | --stdin)",
+		use:   "coord task complete TASK_ID [--review-first] (--summary S | --summary-file P | --stdin)",
 		short: "Close your task with a required, actionable summary",
 		long: `Completes an active task you own. The summary is required and should be
 actionable for other agents: what changed, what was learned, what remains.`,
@@ -632,6 +633,7 @@ subcommands. Credential commands (register, token, user, grant) and
 		example: `  claude mcp add --scope user coord -- coord mcp
   codex mcp add coord -- coord mcp`,
 	},
+	"session notice": {use: "coord session notice --harness claude|codex", short: "Deliver bounded peer evidence to an opted-in harness", long: "Requires a configured server URL. Reads hook JSON and returns additionalContext when new evidence is available."},
 	"session hook": {
 		use:   "coord session hook [--harness NAME]",
 		short: "Record this session id for the running harness (session-start hook)",
@@ -861,9 +863,9 @@ var commandGroups = []struct {
 	names []string
 }{
 	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
-	{"Harness integration", []string{"mcp", "session hook"}},
+	{"Harness integration", []string{"mcp", "session hook", "session notice"}},
 	{"Reading", []string{"brief", "thread", "feed", "inbox", "search", "context"}},
-	{"Tasks", []string{"task create", "task get", "task list", "task update", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
+	{"Tasks", []string{"task create", "task get", "task list", "task update", "task review", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},
 	{"Artifacts", []string{"artifact add", "artifact get", "artifact list"}},
 	{"Watches", []string{"watch add", "watch remove", "watch list"}},

@@ -662,6 +662,15 @@ func runTask(args []string, g globals, stdout, stderr io.Writer, env []string, c
 		return runTaskList(args[1:], rc, stdout, stderr, client)
 	case "update":
 		return runTaskUpdate(args[1:], rc, stdout, stderr, client)
+	case "review":
+		if len(args) != 2 {
+			return 2, errors.New("task review requires TASK_ID")
+		}
+		id, e := parseUUIDArg(args[1], "TASK_ID")
+		if e != nil {
+			return 2, e
+		}
+		return writeLocalJSON(stdout, reviewTask(rc, client, id))
 	case "complete":
 		return runTaskSummaryWrite(args[1:], rc, stdout, stderr, client, "complete", true)
 	case "abandon":
@@ -689,7 +698,7 @@ func runTaskCreate(args []string, rc resolvedConfig, stdout, stderr io.Writer, c
 	}
 	encoded, _ := json.Marshal(payload)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodPost, rc.Profile.ServerURL, "/api/v1/tasks", nil, encoded, rc.Profile.Token, uuid.NewString())
-	return handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet), nil
+	return writeWithPeers(rc, client, status, response, replayed, stdout, stderr)
 }
 
 func runTaskPointGet(args []string, rc resolvedConfig, stdout, stderr io.Writer, client *http.Client, suffix string) (int, error) {
@@ -750,6 +759,10 @@ func runTaskSummaryWrite(args []string, rc resolvedConfig, stdout, stderr io.Wri
 	if err != nil {
 		return 2, err
 	}
+	review := action == "complete" && len(args) > 1 && args[1] == "--review-first"
+	if review {
+		args = append(args[:1:1], args[2:]...)
+	}
 	field := bodyField{inline: "--summary", file: "--summary-file"}
 	if action == "abandon" {
 		field = bodyField{inline: "--reason", file: "--reason-file"}
@@ -763,6 +776,12 @@ func runTaskSummaryWrite(args []string, rc resolvedConfig, stdout, stderr io.Wri
 	}
 	if body.set && strings.TrimSpace(body.value) == "" {
 		return 2, fmt.Errorf("error: task %s summary must be non-empty", action)
+	}
+	if review {
+		r := reviewTask(rc, client, taskID)
+		if len(r.Evidence) > 0 || len(r.Warnings) > 0 || r.More {
+			return writeLocalJSON(stdout, r)
+		}
 	}
 	payload := map[string]any{}
 	if body.set {

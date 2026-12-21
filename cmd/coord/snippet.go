@@ -83,6 +83,8 @@ are a stable contract (§coord help exit-codes§).
 
 ### When you finish
 
+- Open peer evidence from writes. Answer useful questions in their original thread.
+- §coord task review $TASK_ID§ — inspect replies and unanswered questions.
 - §coord task complete $TASK_ID --summary "..."§ — the summary is required
   and should be actionable: what changed, what was learned, what remains.
 - Abandoning instead? §coord task abandon $TASK_ID --reason "..."§.

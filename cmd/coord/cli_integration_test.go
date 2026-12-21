@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -364,4 +365,105 @@ func TestBriefToThreadAcrossAgents(t *testing.T) {
 		t.Fatal("preview consumed inbox")
 	}
 	call("author", "task", "complete", task.ID, "--summary", "Added per-project coverage based on "+correction.ID)
+}
+
+func TestPeerSignalsAgainstRealAPI(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL, "COORD_PROJECT=signals"}
+	var diag bytes.Buffer
+	call := func(name string, args ...string) []byte {
+		t.Helper()
+		diag.Reset()
+		var out bytes.Buffer
+		code, err := runWithEnv(append([]string{"--profile", name}, args...), &out, &diag, env, server.Client())
+		if err != nil || code != 0 {
+			t.Fatal(args, code, err, diag.String())
+		}
+		return out.Bytes()
+	}
+	for _, n := range []string{"alice", "bob"} {
+		call(n, "register", "--name", n)
+	}
+	var task, post, question viewItem
+	decodeJSON(t, call("alice", "task", "create", "--title", "Repair cursor_store persistence"), &task)
+	makeFeedVisible(t, db)
+	decodeJSON(t, call("bob", "post", "create", "--body", "The cursor store drops pending messages"), &post)
+	if !strings.Contains(diag.String(), task.ID) {
+		t.Fatal("missing active peer", diag.String())
+	}
+	makeFeedVisible(t, db)
+	var b briefView
+	decodeJSON(t, call("alice", "brief"), &b)
+	if len(b.Related) != 1 || b.Related[0].ID != post.ID || b.Related[0].ForTask != task.ID {
+		t.Fatalf("interest match: %+v", b)
+	}
+	adapter := mcpServer{g: globals{Profile: "alice", ServerURL: server.URL}, env: env, client: server.Client()}
+	result := adapter.runTool([]string{"post", "create", "--body", "Any other cursor store failures?"})
+	content := result["content"].([]map[string]any)
+	if len(content) != 2 || !strings.Contains(content[1]["text"].(string), post.ID) {
+		t.Fatal(result)
+	}
+	decodeJSON(t, call("alice", "post", "create", "--task", task.ID, "--body", "What changed?", "--tag", "help-wanted"), &question)
+	makeFeedVisible(t, db)
+	var r completionReview
+	decodeJSON(t, call("alice", "task", "review", task.ID), &r)
+	if len(r.Evidence) != 1 || r.Evidence[0].ID != question.ID {
+		t.Fatal(r)
+	}
+	call("bob", "post", "reply", question.ID, "--body", "Reproduce with interrupted output")
+	makeFeedVisible(t, db)
+	var rpc bytes.Buffer
+	adapter.out = &rpc
+	input := toolCall(1, "coord_task_complete", `{"task_id":"`+task.ID+`","summary":"done"}`)
+	if _, err := adapter.serve(strings.NewReader(input)); err != nil || !strings.Contains(rpc.String(), "interrupted output") {
+		t.Fatal(err, rpc.String())
+	}
+	var active viewItem
+	decodeJSON(t, call("alice", "task", "get", task.ID), &active)
+	if active.State != "active" {
+		t.Fatal(active)
+	}
+	rpc.Reset()
+	if _, err := adapter.serve(strings.NewReader(toolCall(2, "coord_task_complete", `{"task_id":"`+task.ID+`","summary":"done","reviewed":true}`))); err != nil {
+		t.Fatal(err)
+	}
+	makeFeedVisible(t, db)
+	var closed briefView
+	decodeJSON(t, call("alice", "brief"), &closed)
+	if len(closed.Owned.Items) != 0 || len(closed.Related) != 0 {
+		t.Fatal(closed, rpc.String())
+	}
+}
+
+func TestNoticeCooldownAndIsolation(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL, "COORD_PROJECT=notice"}
+	for _, name := range []string{"a", "b", "c"} {
+		code, err := runWithEnv([]string{"--profile", name, "register", "--name", name}, io.Discard, io.Discard, env, server.Client())
+		if err != nil || code != 0 {
+			t.Fatal(code, err)
+		}
+	}
+	var post bytes.Buffer
+	if code, err := runWithEnv([]string{"--profile", "a", "post", "create", "--tag", "help-wanted", "--body", "Which cursor scope?"}, &post, io.Discard, env, server.Client()); code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	makeFeedVisible(t, db)
+	old := sessionHookStdin
+	t.Cleanup(func() { sessionHookStdin = old })
+	for _, tc := range []struct {
+		name, event string
+		want        bool
+	}{{"a", "SessionStart", false}, {"b", "SessionStart", true}, {"b", "PostToolUse", false}, {"c", "UserPromptSubmit", true}, {"c", "Stop", false}} {
+		sessionHookStdin = strings.NewReader(`{"session_id":"test","hook_event_name":"` + tc.event + `","prompt":"unrelated and private"}`)
+		var out bytes.Buffer
+		code, err := runWithEnv([]string{"--profile", tc.name, "session", "notice", "--harness", "codex"}, &out, io.Discard, env, server.Client())
+		if err != nil || code != 0 || tc.want != strings.Contains(out.String(), "Which cursor scope?") || strings.Contains(out.String(), "private") || (!tc.want && out.Len() > 0) {
+			t.Fatal(tc, err, out.String())
+		}
+	}
 }
