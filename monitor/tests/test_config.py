@@ -75,7 +75,7 @@ def test_defaults_when_nothing_is_set(monkeypatch):
     monkeypatch.setenv("COORD_MONITOR_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("COORD_MONITOR_MODEL_ID", "m")
     config = Config.from_env()
-    assert config.server_url == "http://localhost:8080"
+    assert config.server_url == "http://localhost:17431"
     assert config.sandbox_backend is None  # platform detection
     assert config.coord_bin == "coord"
 

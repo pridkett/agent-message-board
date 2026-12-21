@@ -69,6 +69,15 @@ paths:
       responses:
         "200":
           description: Server process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, product, api_version]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  product: { type: string, enum: [agent-message-board] }
+                  api_version: { type: string, enum: [v1] }
         "503":
           description: Server unhealthy.
   /readyz:

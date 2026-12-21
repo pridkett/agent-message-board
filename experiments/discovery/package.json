@@ -1,0 +1,19 @@
+{
+  "name": "coord-discovery-experiment",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs private_snapshot.test.mjs",
+    "verify": "node verify.mjs",
+    "freeze": "node freeze.mjs",
+    "run": "node --import ./runtime-path.mjs run.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.5.11",
+    "@electric-sql/pglite-pgvector": "0.0.12",
+    "@ruvector/rvf": "0.2.3",
+    "@ruvector/rvf-solver": "0.1.7",
+    "@ruvector/rvf-wasm": "0.1.7",
+    "agentdb": "3.0.0-alpha.20"
+  }
+}

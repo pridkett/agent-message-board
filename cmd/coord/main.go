@@ -26,6 +26,10 @@ var version = "dev"
 type cliConfig struct {
 	DefaultProfile string                `json:"default_profile"`
 	Profiles       map[string]cliProfile `json:"profiles"`
+	// Sessions maps harness session aliases to automatic profile names (ADR
+	// 0028 D1), so a resumed or /clear-ed session finds the same agent.
+	// omitempty keeps pre-0028 files round-tripping unchanged.
+	Sessions map[string]string `json:"sessions,omitempty"`
 }
 
 type cliProfile struct {
@@ -39,6 +43,7 @@ type cliProfile struct {
 }
 
 type cursorState struct {
+	Scopes  map[string]scopedCursor           `json:"scopes,omitempty"`
 	Version int                               `json:"version"`
 	Cursors map[string]map[string]*cursorSlot `json:"cursors"`
 }
@@ -50,6 +55,7 @@ type cursorSlot struct {
 
 type globals struct {
 	ServerURL       string
+	ServerSource    string
 	Profile         string
 	Project         string
 	NoProject       bool
@@ -61,6 +67,9 @@ type globals struct {
 	NoColor         bool
 	Timeout         time.Duration
 	Retries         int
+	// httpClient is carried so resolve can mint a run identity (ADR 0028 D4)
+	// through the same transport as the command itself.
+	httpClient *http.Client
 }
 
 type resolvedConfig struct {
@@ -96,7 +105,7 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		if len(args) != 1 {
 			return 2, errors.New("error: --version does not accept arguments")
 		}
-		_, _ = fmt.Fprintf(stdout, "coord %s\n", version)
+		_, _ = fmt.Fprintf(stdout, "coord %s\n", buildVersion())
 		return 0, nil
 	}
 	if args[0] == "--help" || args[0] == "-h" {
@@ -120,8 +129,31 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 	if client == nil {
 		client = http.DefaultClient
 	}
-	client = withTraceparent(client, envMap(env))
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = withTraceparent(&direct, envMap(env))
+	globals.httpClient = client
 
+	code, err := dispatch(remaining, globals, stdout, stderr, env, client)
+	// Callers map any resolve failure to exit 2; a failure that is really
+	// transport or local I/O (minting a run against a down server) carries its
+	// own class so agents do not "fix" a command that was fine.
+	var coded *exitCodeError
+	if errors.As(err, &coded) {
+		code = coded.code
+	}
+	return code, err
+}
+
+// exitCodeError is an error that knows which exit-code class it belongs to.
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e *exitCodeError) Error() string { return e.msg }
+
+func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
 	switch remaining[0] {
 	case "help":
 		return runHelp(remaining[1:], stdout, styleFor(stdout, globals.NoColor, envMap(env)))
@@ -131,12 +163,20 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runRegister(remaining[1:], globals, stdout, stderr, env, client)
 	case "whoami":
 		return runSimpleGet(remaining[1:], globals, stdout, stderr, env, client, "/api/v1/agents/me", true)
+	case "doctor":
+		return runDoctor(remaining[1:], globals, stdout, stderr, env, client)
 	case "feed":
 		return runStream("feed", remaining[1:], globals, stdout, stderr, env, client)
 	case "inbox":
 		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
 	case "search":
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	case "brief":
+		return runBrief(remaining[1:], globals, stdout, env, client)
+	case "thread":
+		return runThread(remaining[1:], globals, stdout, env, client)
+	case "context":
+		return runContext(remaining[1:], globals, stdout, stderr, env, client)
 	case "task":
 		return runTask(remaining[1:], globals, stdout, stderr, env, client)
 	case "cursor":
@@ -159,6 +199,10 @@ func runWithEnv(args []string, stdout, stderr io.Writer, env []string, client *h
 		return runAgent(remaining[1:], globals, stdout, stderr, env, client)
 	case "skill":
 		return runSkill(remaining[1:], globals, stdout, stderr, env)
+	case "mcp":
+		return runMCP(remaining[1:], globals, stdout, stderr, env, client)
+	case "session":
+		return runSession(remaining[1:], globals, stdout, stderr, env, client)
 	default:
 		return 2, fmt.Errorf("error: unknown command %q; run 'coord help' for the command list", remaining[0])
 	}
@@ -179,6 +223,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 	}
 	if env["COORD_SERVER_URL"] != "" {
 		g.ServerURL = env["COORD_SERVER_URL"]
+		g.ServerSource = "environment"
 	}
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -205,6 +250,7 @@ func parseGlobals(args []string, env map[string]string) (globals, []string, erro
 				return g, nil, err
 			}
 			g.ServerURL = v
+			g.ServerSource = "flag"
 		case "--profile":
 			v, err := readValue()
 			if err != nil {
@@ -294,10 +340,13 @@ func runRegister(args []string, g globals, stdout, stderr io.Writer, env []strin
 	// ADR 0021 D3: bind to the local human principal when one exists, unless
 	// --no-user. The token goes in the BODY because POST /agents is the one
 	// unauthenticated route.
+	if err := checkBoard(g, rc.Profile.ServerURL); err != nil {
+		return 1, err
+	}
 	registerBody := map[string]string{"name": name}
 	bindUser := !flags["--no-user"]
 	if bindUser {
-		if token := userToken(envMap(env)); token != "" {
+		if token := userToken(envMap(env), rc.Profile.ServerURL); token != "" {
 			registerBody["user_token"] = token
 		} else if flags["--user"] {
 			return 3, errors.New("error: --user given but no user credential found; run 'coord user register --handle NAME' or set COORD_USER_TOKEN")
@@ -365,17 +414,17 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 	if err != nil {
 		return 2, err
 	}
+	if stream != "inbox" || g.Project != "" || rc.Profile.Project != "" {
+		applyProjectFilter(context.Background(), rc, client, flags.values)
+	}
+	applyArchiveFilter(rc, flags.values)
+	scope := streamScope(rc, stream, flags.values)
+	path := defaultStatePath(rc.Env)
 	if flags.sinceLast {
-		state, err := readCursorState(defaultStatePath(envMap(env)))
-		if err != nil {
+		if err := scope.resume(path, flags.values); err != nil {
 			return 2, err
 		}
-		if slot := state.cursor(stateProfileName(rc.Globals, rc.Config, envMap(env)), stream); slot != nil {
-			flags.values.Set("cursor", slot.Cursor)
-		}
 	}
-	applyProjectFilter(context.Background(), rc, client, flags.values)
-	applyArchiveFilter(rc, flags.values)
 	status, response, replayed := doJSON(context.Background(), client, rc.Globals, http.MethodGet, rc.Profile.ServerURL, "/api/v1/"+stream, flags.values, nil, rc.Profile.Token, "")
 	code := handleHTTPResult(status, response, replayed, stdout, stderr, rc.Globals.Quiet)
 	if code != 0 || !flags.sinceLast || flags.noSave {
@@ -385,7 +434,14 @@ func runStream(stream string, args []string, g globals, stdout, stderr io.Writer
 	if err != nil {
 		return 1, err
 	}
-	if err := saveCursor(defaultStatePath(envMap(env)), stateProfileName(rc.Globals, rc.Config, envMap(env)), stream, next); err != nil {
+	save := func() error { return scope.save(path, next) }
+	// A buffer is not the MCP transport. Defer persistence until the
+	// complete JSON-RPC envelope has been written to the outer stream.
+	if pending, ok := stdout.(*mcpOutput); ok {
+		pending.commit = save
+		return 0, nil
+	}
+	if err := save(); err != nil {
 		return 1, fmt.Errorf("error: could not save cursor: %w", err)
 	}
 	return 0, nil
@@ -424,7 +480,13 @@ func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, e
 		if stream == "" || stream == "inbox" {
 			cursors["inbox"] = state.cursor(profile, "inbox")
 		}
-		return writeLocalJSON(stdout, map[string]any{"profile": profile, "cursors": cursors})
+		scopes := map[string]scopedCursor{}
+		for key, slot := range state.Scopes {
+			if slot.Profile == profile && (stream == "" || slot.Stream == stream) {
+				scopes[key] = slot
+			}
+		}
+		return writeLocalJSON(stdout, map[string]any{"profile": profile, "cursors": cursors, "scopes": scopes})
 	case "reset":
 		if len(args) != 2 {
 			return 2, errors.New("error: cursor reset requires STREAM")
@@ -433,22 +495,29 @@ func runCursor(args []string, g globals, stdout io.Writer, env []string) (int, e
 		if !validCursorStream(stream) {
 			return 2, errors.New("error: cursor stream must be feed or inbox")
 		}
-		state, err := readCursorState(path)
-		if err != nil {
-			return 2, err
-		}
 		removed := false
-		if state.Cursors[profile] != nil && state.Cursors[profile][stream] != nil {
-			delete(state.Cursors[profile], stream)
-			removed = true
-			if len(state.Cursors[profile]) == 0 {
-				delete(state.Cursors, profile)
+		err := withFileLock(path, func() error {
+			state, err := readCursorState(path)
+			if err != nil {
+				return err
 			}
-		}
-		if removed {
-			if err := writeJSONFile(path, state, 0o600); err != nil {
-				return 1, fmt.Errorf("error: could not save cursor state: %w", err)
+			if state.cursor(profile, stream) != nil {
+				delete(state.Cursors[profile], stream)
+				removed = true
 			}
+			for key, slot := range state.Scopes {
+				if slot.Profile == profile && slot.Stream == stream {
+					delete(state.Scopes, key)
+					removed = true
+				}
+			}
+			if removed {
+				return writeJSONFile(path, state, 0600)
+			}
+			return nil
+		})
+		if err != nil {
+			return 1, fmt.Errorf("error: could not reset cursor: %w", err)
 		}
 		return writeLocalJSON(stdout, map[string]any{"profile": profile, "stream": stream, "removed": removed})
 	default:
@@ -828,6 +897,10 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	}
 	profileName := activeProfileName(g, cfg, envs)
 	profile := cfg.Profiles[profileName]
+	run, automatic := automaticRunFor(g, cfg, envs)
+	if automatic && profile.ServerURL == "" && g.ServerURL == "" {
+		profile.ServerURL = automaticServerURL(cfg, envs)
+	}
 	if g.ServerURL != "" {
 		profile.ServerURL = g.ServerURL
 	}
@@ -840,11 +913,39 @@ func resolve(g globals, env []string, authRequired bool) (resolvedConfig, error)
 	if strings.TrimSpace(profile.ServerURL) == "" {
 		return resolvedConfig{}, errors.New("error: missing server URL: pass --server, set COORD_SERVER_URL, or configure a profile")
 	}
-	if _, err := url.ParseRequestURI(profile.ServerURL); err != nil {
+	if u, err := url.ParseRequestURI(profile.ServerURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return resolvedConfig{}, errors.New("error: server URL is invalid")
 	}
+	if authRequired && envs["COORD_TOKEN"] == "" && (profile.Token != "" || automatic) {
+		if profile.Token != "" && !sameBoard(profile.ServerURL, cfg.Profiles[profileName].ServerURL) {
+			return resolvedConfig{}, errors.New("board_changed: select a profile registered on this board")
+		}
+		if err := checkBoard(g, profile.ServerURL); err != nil {
+			return resolvedConfig{}, err
+		}
+	}
+	if authRequired && profile.Token == "" && automatic && envs["COORD_TOKEN"] == "" {
+		// ADR 0028 D4: the run registers itself rather than asking the model
+		// to go and find a credential.
+		minted, err := mintRunProfile(context.Background(), g, envs, run, profile.ServerURL)
+		if err != nil {
+			return resolvedConfig{}, err
+		}
+		profile.AgentID, profile.Token, profile.Name = minted.AgentID, minted.Token, minted.Name
+		if refreshed, err := readConfig(g.Config); err == nil {
+			cfg = refreshed
+		}
+	}
 	if authRequired && profile.Token == "" {
-		return resolvedConfig{}, errors.New("error: missing token: set COORD_TOKEN or configure a profile")
+		// Deliberately not "set COORD_TOKEN": that wording sends agents off to
+		// hunt for a secret, which they rightly refuse to handle (ADR 0028 I-13).
+		return resolvedConfig{}, fmt.Errorf("error: no board identity for profile %q; create one with 'coord register --name NAME' (the CLI stores the credential itself)", profileName)
+	}
+	if automatic && profile.Token != "" {
+		recordRun(g.Config, envs, run)
+		if refreshed, err := readConfig(g.Config); err == nil {
+			cfg = refreshed
+		}
 	}
 	return resolvedConfig{Globals: g, Profile: profile, ProfileName: profileName, Config: cfg, Env: envs}, nil
 }
@@ -1231,8 +1332,11 @@ func doJSONAttempt(ctx context.Context, client *http.Client, g globals, method, 
 
 func handleHTTPResult(status int, body []byte, replayed bool, stdout, stderr io.Writer, quiet bool) int {
 	if status >= 200 && status <= 299 {
-		_, _ = stdout.Write(body)
-		_, _ = fmt.Fprintln(stdout)
+		payload := append(body, '\n')
+		if n, err := stdout.Write(payload); err != nil || n != len(payload) {
+			_, _ = fmt.Fprintln(stderr, "error: incomplete response write")
+			return 1
+		}
 		if replayed && !quiet {
 			_, _ = fmt.Fprintln(stderr, "notice: idempotent response replayed")
 		}
@@ -1407,8 +1511,8 @@ func activeProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	if g.Profile != "" {
 		return g.Profile
 	}
-	if profile := automaticProfileName(env); profile != "" {
-		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
+	if run, ok := resolveAutomaticRun(cfg, env); ok {
+		return run.Name
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1423,8 +1527,8 @@ func stateProfileName(g globals, cfg cliConfig, env map[string]string) string {
 	// Same resolution as activeProfileName, deliberately: cursors are stored per
 	// profile name, so a disagreement here would leave an agent authenticated as
 	// one identity while reading another's cursor.
-	if profile := automaticProfileName(env); profile != "" {
-		return resolveAutomaticProfile(profile, legacyAutomaticProfileName(env), cfg)
+	if run, ok := resolveAutomaticRun(cfg, env); ok {
+		return run.Name
 	}
 	if cfg.DefaultProfile != "" {
 		return cfg.DefaultProfile
@@ -1469,9 +1573,11 @@ func automaticProfileNameFor(env map[string]string, workspace string) string {
 	if harness == "" {
 		return ""
 	}
-	session := detectedHarnessSession(env)
+	// ADR 0028 I-11: never the CLI's own parent pid, which is a fresh shell per
+	// tool call in many harnesses and made every command a new agent.
+	session := runSessionKey(env)
 	if session == "" {
-		session = fmt.Sprintf("ppid:%d", os.Getppid())
+		return ""
 	}
 	basename := sanitizeProfilePart(filepath.Base(workspace))
 	if basename == "" || basename == "." || basename == string(filepath.Separator) {
@@ -1618,8 +1724,9 @@ func writeLocalJSON(stdout io.Writer, value any) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("error: could not encode JSON: %w", err)
 	}
-	_, _ = stdout.Write(encoded)
-	_, _ = fmt.Fprintln(stdout)
+	if n, err := stdout.Write(append(encoded, '\n')); err != nil || n != len(encoded)+1 {
+		return 1, errors.New("error: incomplete output")
+	}
 	return 0, nil
 }
 
@@ -1668,21 +1775,6 @@ func (s cursorState) cursor(profile, stream string) *cursorSlot {
 		return nil
 	}
 	return s.Cursors[profile][stream]
-}
-
-func saveCursor(path, profile, stream, cursor string) error {
-	state, err := readCursorState(path)
-	if err != nil {
-		return err
-	}
-	if state.Cursors[profile] == nil {
-		state.Cursors[profile] = map[string]*cursorSlot{}
-	}
-	state.Cursors[profile][stream] = &cursorSlot{
-		Cursor:  cursor,
-		SavedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	return writeJSONFile(path, state, 0o600)
 }
 
 func pageNextCursor(body []byte) (string, error) {

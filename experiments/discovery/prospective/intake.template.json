@@ -1,0 +1,59 @@
+{
+  "format": "coord.context-pilot.intake.draft.v1",
+  "record_status": "unfilled_template_not_a_started_case",
+  "pilot_id": null,
+  "case_id": null,
+  "parent_work_start_case_id_if_handoff": null,
+  "kind": null,
+  "cohort_slot": null,
+  "recorded_at": null,
+  "participant": null,
+  "work": {
+    "intent": null,
+    "request_or_task_reference": null,
+    "acceptance_criteria": []
+  },
+  "checkout": {
+    "repository_identity": null,
+    "local_root": null,
+    "commit_revision": null,
+    "working_tree_state": null,
+    "scoped_changes_reference_if_dirty": null
+  },
+  "discovery": {
+    "intent": null,
+    "scope": null,
+    "project_id_if_explicit": null,
+    "current_task_id_to_exclude_if_existing": null,
+    "limit": 6,
+    "excerpt_char_budget": 6000,
+    "primary_policy": "lexical_overlap_v1",
+    "fallback_rule": "one_unfiltered_attempt_after_recorded_review_finds_no_useful_lead",
+    "initial_known_source_references": [],
+    "prior_exposure": null,
+    "initial_next_investigation": null
+  },
+  "source_board": {
+    "observed_origin": null,
+    "origin_confirmation_basis": null,
+    "instance_identity_if_known": null,
+    "authenticated_instance_identity_verified": null
+  },
+  "recipient_handoff_if_applicable": {
+    "recipient": null,
+    "already_requested_action": null,
+    "selected_parent_bundle_file_and_sha256": null,
+    "selected_parent_attempt_id_and_reason": null,
+    "acceptance_criteria": [],
+    "receiving_checkout_or_environment_reference": null,
+    "recipient_board_route": null,
+    "route_confirmation_reference": null,
+    "environment_assumptions": [],
+    "known_blockers": []
+  },
+  "intake_freeze": {
+    "frozen_at": null,
+    "original_bytes_sha256_sidecar_reference": null,
+    "amendments": []
+  }
+}

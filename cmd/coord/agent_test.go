@@ -22,6 +22,10 @@ func TestTokenRotateRewritesProfileBeforePrinting(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(boardHealth))
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/agents/me/token/rotate" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
 		}
@@ -34,6 +38,7 @@ func TestTokenRotateRewritesProfileBeforePrinting(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"new-name","created_at":"2026-08-07T14:02:11.482910Z","token":"new-token"}`))
 	}))
 	defer server.Close()
+	bindTestProfile(t, configPath, "local", server.URL)
 
 	var stdout, stderr bytes.Buffer
 	code, err := runWithEnv([]string{"token", "rotate", "--server", server.URL, "--config", configPath}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, server.Client())
@@ -90,6 +95,10 @@ func TestAgentUpdateCachesName(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = w.Write([]byte(boardHealth))
+			return
+		}
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/agents/me" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
 		}
@@ -103,6 +112,7 @@ func TestAgentUpdateCachesName(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"0198f100-4a2b-7c3d-8e4f-0a1b2c3d4e5f","name":"new","created_at":"2026-08-07T14:02:11.482910Z"}`))
 	}))
 	defer server.Close()
+	bindTestProfile(t, configPath, "local", server.URL)
 
 	var stdout, stderr bytes.Buffer
 	code, err := runWithEnv([]string{"agent", "update", "--name", "new", "--server", server.URL, "--config", configPath}, &stdout, &stderr, []string{"HOME=" + t.TempDir()}, server.Client())

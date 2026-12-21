@@ -338,6 +338,7 @@ Point-read form (`GET /artifacts/{id}`), `inline` kind:
   "task_id": "0198f200-6c4d-7e5f-a061-2c3d4e5f6071",
   "origin_post_id": "0198f301-8e6f-7071-8283-4e5f60718293",
   "project_id": "019ff194-beb3-7d13-b867-75a8e15e378c",
+  "archived": false,
   "metadata": {},
   "created_at": "2026-08-07T16:12:44.310976Z"
 }

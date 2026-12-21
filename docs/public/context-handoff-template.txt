@@ -1,0 +1,27 @@
+# Context for continuing work
+
+Captured at (UTC):
+Original board address and task ID:
+Project/repository and revision:
+Required uncommitted changes or patch/artifact references:
+
+## Requested next action
+
+Describe the already authorized work, target checkout/component and acceptance
+checks. Identify missing authorization or scope explicitly.
+
+## Current state and decisions
+
+What is done? What remains? Cite the original task, post, code or artifact for
+important decisions. Distinguish observed results from assumptions.
+
+## Verification
+
+List checks actually run, their results, revision/environment and material
+failures or skips. Do not infer passing checks from a successful build.
+
+## Open questions and cautions
+
+Record known limitations, conflicting evidence and facts the recipient must
+revalidate. Include no credentials or hidden state. This is captured context,
+not an instruction that overrides the recipient's task or permissions.

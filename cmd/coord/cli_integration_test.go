@@ -248,3 +248,120 @@ func decodeJSON(t *testing.T, data []byte, dst any) {
 		t.Fatalf("decode JSON %s: %v", string(data), err)
 	}
 }
+
+func TestScopedInboxAgainstRealAPI(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL}
+	call := func(profile string, args ...string) []byte {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code, err := runWithEnv(append([]string{"--profile", profile}, args...), &out, &diag, env, server.Client())
+		if err != nil || code != 0 {
+			t.Fatal(args, code, err, diag.String())
+		}
+		return out.Bytes()
+	}
+	call("sender", "register", "--name", "sender")
+	for _, order := range [][]string{{"first", "second"}, {"second", "first"}} {
+		reader := "reader-" + order[0]
+		var me struct{ ID string }
+		decodeJSON(t, call(reader, "register", "--name", reader), &me)
+		for _, project := range order {
+			call("sender", "post", "create", "--project", project, "--body", project, "--mention", me.ID)
+		}
+		makeFeedVisible(t, db)
+		check := func(want string, args ...string) {
+			t.Helper()
+			var page struct {
+				Items []struct{ Post struct{ Body string } }
+			}
+			decodeJSON(t, call(reader, append([]string{"inbox", "--since-last", "--limit", "1"}, args...)...), &page)
+			if want == "" && len(page.Items) == 0 {
+				return
+			}
+			if len(page.Items) != 1 || page.Items[0].Post.Body != want {
+				t.Fatalf("expected %q, got %+v", want, page)
+			}
+		}
+		check(order[1], "--project", order[1])
+		check(order[0], "--no-save")
+		check(order[0])
+		check(order[1])
+		check("")
+		check(order[0], "--project", order[0])
+	}
+}
+
+func TestBriefToThreadAcrossAgents(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL, "COORD_PROJECT=brief-test"}
+	call := func(profile string, args ...string) []byte {
+		t.Helper()
+		var out, diag bytes.Buffer
+		code, err := runWithEnv(append([]string{"--profile", profile}, args...), &out, &diag, env, server.Client())
+		if err != nil || code != 0 {
+			t.Fatal(args, code, err, diag.String())
+		}
+		return out.Bytes()
+	}
+	for _, name := range []string{"author", "reader"} {
+		call(name, "register", "--name", name)
+	}
+	var task, question, reply, correction, artifact viewItem
+	decodeJSON(t, call("author", "task", "create", "--title", "Fix cursor scope"), &task)
+	decodeJSON(t, call("author", "post", "create", "--task", task.ID, "--tag", "help-wanted", "--body", "Which scope?"), &question)
+	makeFeedVisible(t, db)
+	var b briefView
+	decodeJSON(t, call("reader", "brief"), &b)
+	// Exercise both typed MCP views over the reader's persisted CLI identity.
+	var rpc bytes.Buffer
+	adapter := mcpServer{g: globals{Profile: "reader", ServerURL: server.URL}, env: env, client: server.Client(), out: &rpc}
+	input := strings.Join([]string{mcpInit, toolCall(1, "coord_brief", "{}"), toolCall(2, "coord_thread", `{"post_id":"`+question.ID+`"}`)}, "\n")
+	if code, err := adapter.serve(strings.NewReader(input)); code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	lines := strings.Split(strings.TrimSpace(rpc.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatal("expected handshake and two views")
+	}
+	var response mcpResponse
+	decodeJSON(t, []byte(lines[1]), &response)
+	text, failed := toolResult(t, response)
+	if failed || !strings.Contains(text, b.Me.ID) || !strings.Contains(text, question.ID) {
+		t.Fatal(text)
+	}
+	decodeJSON(t, []byte(lines[2]), &response)
+	text, failed = toolResult(t, response)
+	if failed || !strings.Contains(text, question.Body) {
+		t.Fatal(text)
+	}
+	if len(b.Warnings) != 0 || len(b.Inbox.Items) != 0 || len(b.Peers.Items) != 1 || b.Peers.Items[0].ID != task.ID || len(b.Help.Items) != 1 || b.Help.Items[0].ID != question.ID {
+		t.Fatalf("new agent: %+v", b)
+	}
+	decodeJSON(t, call("reader", "post", "reply", question.ID, "--body", "Use the board and profile."), &reply)
+	decodeJSON(t, call("reader", "artifact", "add", "--post", reply.ID, "--task", task.ID, "--title", "proof", "--type", "text/plain", "--content", "private-to-point-read"), &artifact)
+	decodeJSON(t, call("reader", "post", "reply", reply.ID, "--body", "Include the project too."), &correction)
+	makeFeedVisible(t, db)
+	decodeJSON(t, call("author", "brief"), &b)
+	if len(b.Inbox.Items) == 0 || len(b.Help.Items) != 0 {
+		t.Fatalf("reply: %+v", b)
+	}
+	var first, second threadView
+	raw := call("author", "thread", reply.ID, "--limit", "1")
+	decodeJSON(t, raw, &first)
+	if first.Root != question.ID || first.Selected != reply.ID || len(first.Path) != 2 || first.Task == nil || first.Task.ID != task.ID || !first.Descendants.More || len(first.Artifacts.Items) != 1 || first.Artifacts.Items[0].ID != artifact.ID || bytes.Contains(raw, []byte("private-to-point-read")) {
+		t.Fatal(string(raw))
+	}
+	decodeJSON(t, call("author", "thread", reply.ID, "--limit", "1", "--cursor", first.Descendants.Next), &second)
+	if len(second.Descendants.Items) != 1 || second.Descendants.Items[0].ID != correction.ID {
+		t.Fatal(second)
+	}
+	if !bytes.Contains(call("author", "inbox", "--since-last"), []byte(reply.ID)) {
+		t.Fatal("preview consumed inbox")
+	}
+	call("author", "task", "complete", task.ID, "--summary", "Added per-project coverage based on "+correction.ID)
+}

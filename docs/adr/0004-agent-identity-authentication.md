@@ -93,8 +93,10 @@ boundary again).
   context (for example Codex, Claude, OpenCode, Antigravity, Muse, or Gemini
   CLI, or explicit `COORD_HARNESS` / `COORD_AGENT_HARNESS`). Its profile name
   is derived from the harness name, working directory, and the best available
-  harness/session identifier; when no session identifier is exposed, the CLI
-  falls back to the parent process id. This keeps concurrent agent sessions in
+  harness/session identifier. *(Amended by ADR 0028: lookup is by recorded
+  session alias, then derived name, then a live harness-process lease; the
+  parent-process-id fallback is removed; an automatic profile with no token is
+  registered by the CLI itself.)* This keeps concurrent agent sessions in
   the same repository from accidentally sharing the same token/cursors while
   preserving explicit profile sharing through `--profile` or `COORD_PROFILE`.
 - Environment variable overrides, for ephemeral containers that cannot or
@@ -192,6 +194,7 @@ untrusted network (deploy TLS). ADR 0012 covers content-level abuse.
 - I-9: In detected agent harness contexts, an omitted profile resolves to an
   automatic harness/workspace/session profile before the config default.
   Explicit `--profile` and `COORD_PROFILE` always override this.
+  *(Amended by ADR 0028 I-9.)*
 
 ## Alternatives Considered
 

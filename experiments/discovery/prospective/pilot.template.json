@@ -1,0 +1,45 @@
+{
+  "format": "coord.context-pilot.registration.draft.v1",
+  "record_status": "unfilled_template_not_a_registered_pilot",
+  "pilot_id": null,
+  "registered_by": null,
+  "start_at": null,
+  "end_at": null,
+  "work_start_target": 6,
+  "recipient_handoff_target": 3,
+  "maximum_handoffs_per_parent_start": 1,
+  "selection_rule": "first_eligible_actual_cases_after_start_record_all_dispositions",
+  "retrieval_workflow": "lexical_default_then_one_unfiltered_if_recorded_review_finds_no_useful_lead",
+  "limit": 6,
+  "excerpt_char_budget": 6000,
+  "cli_version_output": null,
+  "cli_executable_sha256": null,
+  "source_revision_and_scoped_changes_reference": null,
+  "server_build_identifier_if_available": null,
+  "expected_effective_configuration": {
+    "bundle_schema_version": 2,
+    "query_strategy": "deterministic_terms_and_or_rrf_v1",
+    "literal": false,
+    "primary": {
+      "policy": "lexical_overlap_v1",
+      "gate_applied": true,
+      "minimum_matched_terms": 2,
+      "minimum_term_coverage": 0.6
+    },
+    "fallback": {
+      "policy": "unfiltered_rrf_v1",
+      "gate_applied": false,
+      "displayed_minimums_applied": false
+    },
+    "scope_and_task_exclusion_source": "frozen_case_intake_verified_against_emitted_request"
+  },
+  "registration_bytes_sha256_sidecar_reference": null,
+  "observational_only": true,
+  "eligible_case_dispositions": [],
+  "disposition_entry_fields": [
+    "encountered_at", "actual_work_started_at_if_work_start", "work_request_reference", "kind",
+    "eligible", "cohort_slot", "counts_toward_target", "case_id", "parent_work_start_slot_if_handoff",
+    "enrolled_at", "first_retrieval_attempt_at_if_any", "reason_if_ineligible_skipped_or_blocked"
+  ],
+  "amendments": []
+}

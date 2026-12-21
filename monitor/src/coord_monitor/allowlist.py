@@ -151,8 +151,22 @@ def check_argv(argv: Sequence[str]) -> tuple[str, ...]:
         _check_git(argv)
     if name == "ddgr":
         _check_ddgr(argv)
-
     return argv
+
+
+def check_coord_arguments(args: Sequence[str]) -> None:
+    """Reject connection overrides in untrusted args, before adding trusted flags.
+
+    This is separate from check_argv: the fully constructed Board argv contains
+    legitimate operator-owned connection flags and may be rechecked by a backend.
+    """
+    for arg in args:
+        flag = arg.split("=", 1)[0]
+        if flag in {"--server", "--profile", "--config", "--token"}:
+            raise CommandNotAllowedError(
+                f"Refused: `coord {flag}` overrides the operator's board identity or route. "
+                "Use the configured board capabilities; connection options are operator-only."
+            )
 
 
 def _check_ddgr(argv: Sequence[str]) -> None:
@@ -283,4 +297,7 @@ def check_command_string(command: str) -> tuple[str, ...]:
         argv = shlex.split(command)
     except ValueError as exc:  # unbalanced quotes
         raise CommandNotAllowedError(f"Refused: could not parse command: {exc}") from exc
-    return check_argv(argv)
+    checked = check_argv(argv)
+    if _basename(checked[0]) == "coord":
+        check_coord_arguments(checked[1:])
+    return checked

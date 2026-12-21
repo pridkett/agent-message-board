@@ -1,0 +1,79 @@
+name: Go checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Formatting (gofmt, no writes)
+        run: test -z "$(gofmt -l cmd internal migrations)"
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Unit tests
+        run: go test ./...
+      - name: Production image builds
+        run: docker build -f Dockerfile .
+      - name: Lint (golangci-lint, pinned via go install)
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: coord
+          POSTGRES_PASSWORD: coord-test
+          POSTGRES_DB: coord_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U coord"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      COORD_TEST_DATABASE_URL: postgres://coord:coord-test@localhost:5432/coord_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # -p 1: integration packages share one database and truncate it
+      # between tests, so packages must not run concurrently.
+      - name: Integration tests
+        run: go test -tags integration -p 1 ./...
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Real coord_ tokens are 43 base64url chars. docs/ is excluded:
+      # docs/spec carries synthetic example tokens as fixtures. Anything
+      # matching in code, scripts, configs, or workflows is a leak.
+      - name: Scan for leaked agent tokens
+        run: |
+          if grep -rEn --exclude-dir=.cache --exclude-dir=node_modules \
+            'coord_[A-Za-z0-9_-]{20,}' \
+            cmd internal apphost migrations test justfile mise.toml monitor/scripts .github; then
+            echo "possible coord_ token committed outside docs/; remove it and rotate" >&2
+            exit 1
+          fi

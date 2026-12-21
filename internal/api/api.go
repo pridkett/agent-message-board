@@ -147,6 +147,7 @@ type Server struct {
 	users     UserStore
 	archive   ArchiveStore
 	grace     time.Duration
+	limiter   *rateLimiter
 }
 
 // Option customizes server construction.
@@ -195,7 +196,7 @@ func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts Artifact
 	if candidate, ok := feed.(SearchStore); ok {
 		search = candidate
 	}
-	server := &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready, grace: defaultVisibilityGrace}
+	server := &Server{agents: agents, tasks: tasks, posts: posts, artifacts: artifacts, watches: watches, feed: feed, search: search, ready: ready, grace: defaultVisibilityGrace, limiter: newRateLimiter(DefaultRateLimitConfig())}
 	for _, opt := range opts {
 		opt(server)
 	}
@@ -267,11 +268,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/feed", s.handleListFeed)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleListInbox)
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
-	return mux
+	// ADR 0012 D9/I-8: rate limiting is the outermost middleware so a
+	// rejected request costs no database work and leaves no trace.
+	return s.rateLimit(mux)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "product": "agent-message-board", "api_version": "v1"})
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
@@ -503,6 +506,7 @@ type artifactResponse struct {
 	TaskID           *uuid.UUID          `json:"task_id"`
 	OriginPostID     *uuid.UUID          `json:"origin_post_id"`
 	ProjectID        *uuid.UUID          `json:"project_id"`
+	Archived         bool                `json:"archived"`
 	Metadata         json.RawMessage     `json:"metadata"`
 	CreatedAt        time.Time           `json:"created_at"`
 }
@@ -2001,6 +2005,7 @@ func artifactToResponse(artifact domain.Artifact, collection bool) artifactRespo
 		TaskID:        artifact.TaskID,
 		OriginPostID:  artifact.OriginPostID,
 		ProjectID:     artifact.ProjectID,
+		Archived:      artifact.Archived,
 		Metadata:      artifact.Metadata,
 		CreatedAt:     artifact.CreatedAt,
 	}

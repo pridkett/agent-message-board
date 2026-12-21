@@ -17,8 +17,8 @@
 //                         COORD_TEST_DATABASE_URL injected by Aspire; start it
 //                         from the dashboard or `aspire resource start integration-tests`
 
-#:sdk Aspire.AppHost.Sdk@13.4.6
-#:package Aspire.Hosting.PostgreSQL@13.4.6
+#:sdk Aspire.AppHost.Sdk@13.5.4
+#:package Aspire.Hosting.PostgreSQL@13.5.4
 
 var builder = DistributedApplication.CreateBuilder(args);
 
@@ -38,19 +38,21 @@ if (string.IsNullOrEmpty(envUser) || string.IsNullOrEmpty(envPassword))
 
 var postgres = builder.AddPostgres("postgres",
         userName: builder.AddParameter("postgres-user", envUser),
-        password: builder.AddParameter("postgres-password", envPassword, secret: true))
-    .WithDataVolume("agent-message-board-pgdata");
+        password: builder.AddParameter("postgres-password", envPassword, secret: true));
+if (Environment.GetEnvironmentVariable("COORD_DISPOSABLE") != "1")
+{
+    postgres.WithDataVolume("agent-message-board-pgdata");
+}
 
 var coordDb = postgres.AddDatabase("coord");
 var coordTestDb = postgres.AddDatabase("coord-test", "coord_test");
 
-// Fixed API port: agents store server_url in their coord profiles, so the
-// endpoint must survive stack restarts.
+// Discover the development endpoint with aspire describe api.
 // Launch via mise so the pinned Go toolchain is used regardless of which
 // shell started Aspire (a bare `go` can resolve to a different install and
 // poison/clash with the shared build cache).
 builder.AddExecutable("api", "mise", "..", "exec", "--", "go", "run", "./cmd/server")
-    .WithHttpEndpoint(port: 8080, env: "PORT")
+    .WithHttpEndpoint(env: "PORT")
     .WithHttpHealthCheck("/healthz")
     // Inject OTEL_EXPORTER_OTLP_* (dashboard endpoint + x-otlp-api-key),
     // OTEL_SERVICE_NAME, and OTEL_RESOURCE_ATTRIBUTES so the server exports

@@ -21,7 +21,7 @@ import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .allowlist import check_argv
+from .allowlist import check_argv, check_coord_arguments
 from .config import Config
 from .sandbox.base import RunResult, Sandbox, board_policy
 
@@ -94,8 +94,12 @@ class Board:
             argv += ["--project", self.config.project]
         else:
             argv += ["--no-project"]
-        if self.config.coord_profile:
-            argv += ["--profile", self.config.coord_profile]
+        # ALWAYS explicit. Omitting --profile does not leave the monitor
+        # anonymous; it lets the CLI resolve an identity from the config's
+        # default_profile (or "default"), which is very likely a human's own
+        # agent. See DEFAULT_COORD_PROFILE in config.py for why that is a
+        # correctness bug and not merely untidy.
+        argv += ["--profile", self.config.coord_profile]
         if self.config.coord_config:
             argv += ["--config", str(self.config.coord_config)]
         argv += ["--server", self.config.server_url, "--json"]
@@ -129,7 +133,12 @@ class Board:
         check: bool = True,
     ) -> BoardResponse:
         """Run ``coord <args> --json`` inside the sandbox and parse the result."""
-        argv = check_argv([*self._base_argv(), *args])
+        # Validate supplied arguments BEFORE adding operator-owned connection
+        # flags. CLI globals can appear after a subcommand, so a later model
+        # argument must not replace the dedicated profile/config/server.
+        checked = check_argv([self.config.coord_bin, *args])
+        check_coord_arguments(checked[1:])
+        argv = (*self._base_argv(), *checked[1:])
         result = self.sandbox.run(
             argv,
             timeout=timeout if timeout is not None else self.config.command_timeout_s,
