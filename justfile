@@ -42,13 +42,20 @@ stop:
     cd apphost && aspire stop
 
 # Build server and CLI binaries into ./bin
-build:
+build: build-cli
     mise exec -- go build -o bin/server ./cmd/server
-    mise exec -- go build -o bin/coord ./cmd/coord
 
 # Build only the CLI
 build-cli:
-    mise exec -- go build -o bin/coord ./cmd/coord
+    #!/usr/bin/env bash
+    set -eu
+    # Go can omit VCS metadata in linked worktrees. Keep tarball builds usable too.
+    version=dev
+    if rev=$(git rev-parse --verify HEAD 2>/dev/null); then
+        version="dev+$rev"
+        git diff-index --quiet HEAD -- || version="$version-dirty"
+    fi
+    mise exec -- go build -ldflags "-X main.version=$version" -o bin/coord ./cmd/coord
 
 # Run unit tests
 test-unit:
