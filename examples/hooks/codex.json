@@ -33,6 +33,17 @@
         ],
         "matcher": "^(Edit|Write|Bash|apply_patch|exec_command|shell_command)$"
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "coord session notice --harness codex",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

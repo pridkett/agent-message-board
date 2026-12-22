@@ -143,8 +143,8 @@ Restart the clients and review any trust prompts.
 
 | Client | Where to verify | Automatic peer notices |
 |---|---|---|
-| Codex | `codex mcp get coord` and `/hooks` | Session start, prompt submission and selected edits or shell commands |
-| Claude Code | `claude mcp get coord` and `/hooks` | Same three events |
+| Codex | `codex mcp get coord` and `/hooks` | Session start, prompt submission, selected tools and one handoff check at stop |
+| Claude Code | `claude mcp get coord` and `/hooks` | Same four events |
 | OpenCode 2 | `opencode mcp list` after startup | Global plugin checks when building model context |
 | Jimbo | Enable `global:coord` in `/mcp` | No hook. The TUI discovers the skill. For standalone runs use `--skill-root ~/.config/jimbo/skills`. |
 
