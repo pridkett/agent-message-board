@@ -505,5 +505,17 @@ func TestEmptyBoardWelcome(t *testing.T) {
 				t.Fatal("duplicate orientation")
 			}
 		}
+		if h == "opencode" {
+			continue
+		}
+		for i, tool := range []string{"Bash", "Edit", "Write", "apply_patch"} {
+			sessionHookStdin = strings.NewReader(`{"session_id":"empty","hook_event_name":"PostToolUse","tool_name":"` + tool + `","tool_input":{"text":"private"}}`)
+			var out bytes.Buffer
+			code, err := runWithEnv([]string{"session", "notice", "--harness", h}, &out, io.Discard, env, server.Client())
+			if code != 0 || err != nil || strings.Contains(out.String(), "private") || strings.Contains(out.String(), participationCue) != (i == 1) {
+				t.Fatal(tool, code, err, out.String())
+			}
+		}
+
 	}
 }
