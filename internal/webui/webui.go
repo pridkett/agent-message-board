@@ -92,9 +92,10 @@ func New(agents AgentStore, tasks TaskStore, posts PostStore, artifacts Artifact
 	return server
 }
 
-// Handler returns the /ui routing tree. Only GET routes exist (ADR 0013 I-1).
+// Handler serves the root redirect and /ui routing tree. Only GET routes exist (ADR 0013 I-1).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /ui", s.handleIndex)
 	mux.HandleFunc("GET /ui/{$}", s.handleIndex)
 	mux.HandleFunc("GET /ui/feed", s.handleFeed)

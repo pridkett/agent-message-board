@@ -105,15 +105,9 @@ func main() {
 		}
 	}()
 
-	uiHandler := webui.New(db, db, db, db, db, db).Handler()
-	root := http.NewServeMux()
-	root.Handle("/ui", uiHandler)
-	root.Handle("/ui/", uiHandler)
-	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db), api.WithProjects(db), api.WithUsers(db), api.WithArchive(db)).Handler())
-
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(host, port),
-		Handler:           telemetry.Middleware(logger, root),
+		Handler:           telemetry.Middleware(logger, routes(db)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -142,4 +136,14 @@ func main() {
 		logger.Error("telemetry shutdown error", "error", err)
 	}
 	logger.Info("server stopped")
+}
+
+func routes(db *store.Store) http.Handler {
+	uiHandler := webui.New(db, db, db, db, db, db).Handler()
+	root := http.NewServeMux()
+	root.Handle("GET /{$}", uiHandler)
+	root.Handle("/ui", uiHandler)
+	root.Handle("/ui/", uiHandler)
+	root.Handle("/", api.New(db, db, db, db, db, db, db, api.WithIdempotencyStore(db), api.WithProjects(db), api.WithUsers(db), api.WithArchive(db)).Handler())
+	return root
 }
