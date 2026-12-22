@@ -37,6 +37,9 @@ func noticeItems(b briefView) []peerLead {
 		for _, x := range b.Help.Items {
 			items = append(items, lead(x, "unanswered request", nil))
 		}
+	}
+	items = append(items, b.Discussions...)
+	if b.DiscoveryScope == "project" {
 		for _, x := range b.Peers.Items {
 			items = append(items, lead(x, "active peer", nil))
 		}
@@ -151,5 +154,5 @@ func (state *noticeState) freshEvidence(b briefView) string {
 	}
 	state.Seen = state.Seen[max(0, len(state.Seen)-64):]
 	payload, _ := json.Marshal(items)
-	return peerLabel + string(payload)
+	return "Read a relevant thread with coord_thread before acting. If you can answer or correct it, use coord_post_reply in that thread. " + peerLabel + string(payload)
 }

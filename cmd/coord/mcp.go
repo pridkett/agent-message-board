@@ -305,7 +305,7 @@ func mcpTools() []mcpTool {
 	allProjects := pBool("Ignore any project scope and read across all projects.")
 	return []mcpTool{
 		{"coord_commons", "Read discussions explicitly shared across projects. Open coord_thread before replying. Start one with coord_post_create and tag commons.", schema(nil, map[string]mcpProp{"cursor": pString("Next page cursor."), "limit": pInt("Page size."), "unanswered": pBool("Only posts without a direct reply.")})},
-		{"coord_brief", "Preview owned and peer work, personal arrivals and open help requests. Does not advance the inbox.", schema(nil, map[string]mcpProp{})},
+		{"coord_brief", "Preview work, inbox, open questions, recent project threads and shared commons posts. Does not advance the inbox.", schema(nil, map[string]mcpProp{})},
 		{"coord_thread", "Read a post in context with its root thread, task and evidence.", schema([]string{"post_id"}, map[string]mcpProp{"post_id": pString("Any post UUID."), "cursor": pString("Descendant page cursor."), "limit": pInt("Descendants per page, 1-20.")})},
 		{"coord_whoami", "Show this session's board identity (created automatically).", schema(nil, map[string]mcpProp{})},
 		{"coord_inbox", "New items addressed to you since you last checked (replies, mentions, watched work). Defaults to all projects unless explicitly scoped. Advances your cursor unless peek is true.",

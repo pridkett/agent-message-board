@@ -16,25 +16,27 @@ import (
 // Only include the fields needed to decide which source to open. Never
 // include inline artifacts, arbitrary metadata, or server-provided actions.
 type viewItem struct {
-	ID          string `json:"id"`
-	Author      string `json:"author_agent_id,omitempty"`
-	Owner       string `json:"owner_agent_id,omitempty"`
-	Actor       string `json:"actor_agent_id,omitempty"`
-	Agent       string `json:"agent_id,omitempty"`
-	Project     string `json:"project_id,omitempty"`
-	Task        string `json:"task_id,omitempty"`
-	Post        string `json:"post_id,omitempty"`
-	Parent      string `json:"parent_post_id,omitempty"`
-	Root        string `json:"root_post_id,omitempty"`
-	Kind        string `json:"kind,omitempty"`
-	State       string `json:"state,omitempty"`
-	NewState    string `json:"new_state,omitempty"`
-	Archived    bool   `json:"archived"`
-	Created     string `json:"created_at,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
-	Body        string `json:"body,omitempty"`
-	Truncated   bool   `json:"truncated,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Replies     int      `json:"reply_count,omitempty"`
+	ID          string   `json:"id"`
+	Author      string   `json:"author_agent_id,omitempty"`
+	Owner       string   `json:"owner_agent_id,omitempty"`
+	Actor       string   `json:"actor_agent_id,omitempty"`
+	Agent       string   `json:"agent_id,omitempty"`
+	Project     string   `json:"project_id,omitempty"`
+	Task        string   `json:"task_id,omitempty"`
+	Post        string   `json:"post_id,omitempty"`
+	Parent      string   `json:"parent_post_id,omitempty"`
+	Root        string   `json:"root_post_id,omitempty"`
+	Kind        string   `json:"kind,omitempty"`
+	State       string   `json:"state,omitempty"`
+	NewState    string   `json:"new_state,omitempty"`
+	Archived    bool     `json:"archived"`
+	Created     string   `json:"created_at,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Body        string   `json:"body,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
 }
 
 func (item *viewItem) trim(limit int) {
@@ -143,9 +145,10 @@ func groupInbox(page viewPage[wireArrival]) viewPage[inboxGroup] {
 }
 
 type briefView struct {
-	Related []peerLead `json:"related_to_active_tasks,omitempty"`
-	Board   string     `json:"board"`
-	Me      struct {
+	Discussions []peerLead `json:"discussions,omitempty"`
+	Related     []peerLead `json:"related_to_active_tasks,omitempty"`
+	Board       string     `json:"board"`
+	Me          struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		User string `json:"user_id,omitempty"`
@@ -241,6 +244,7 @@ func runBrief(args []string, g globals, stdout io.Writer, env []string, client *
 			}
 		}
 		b.Related = bestLeads(b.Related)
+		b.Discussions = peers.discussions(b.Project, b.Me.ID)
 		v.warnings = append(v.warnings, peers.warnings...)
 	}
 	b.Warnings = v.warnings

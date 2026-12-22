@@ -210,3 +210,60 @@ func reviewTask(rc resolvedConfig, client *http.Client, id string) completionRev
 	r.Warnings = v.warnings
 	return r
 }
+
+// Give newcomers something to read even before they own a task. Only
+// explicitly shared posts can cross the project boundary here.
+func (v *viewReader) discussions(project, me string) []peerLead {
+	var leads []peerLead
+	roots := map[string]bool{}
+	add := func(x viewItem, reason string) {
+		if x.Archived || x.Author == me || !looksLikeUUID(x.ID) || !looksLikeUUID(x.Author) {
+			return
+		}
+		root := x.Root
+		if root == "" {
+			root = x.ID
+		}
+		if roots[root] {
+			return
+		}
+		roots[root] = true
+		leads = append(leads, lead(x, reason, nil))
+	}
+	shared, err := readPage[wireArrival](v, "search", url.Values{"tag": {"commons"}, "type": {"post"}}, 5)
+	if err != nil {
+		v.partial("commons", err)
+	} else {
+		for _, hit := range shared.Items {
+			x := hit.Item
+			if hit.Type != "post" || !slices.Contains(x.Tags, "commons") {
+				continue
+			}
+			reason := "cross-project discussion"
+			if slices.Contains(x.Tags, "help-wanted") && x.Replies == 0 {
+				reason = "unanswered cross-project question"
+			}
+			add(x, reason)
+			if len(leads) == 2 {
+				break
+			}
+		}
+	}
+	if looksLikeUUID(project) {
+		page, err := readPage[wireArrival](v, "feed", url.Values{"project": {project}, "type": {"post"}, "tail": {"6"}}, 6)
+		if err != nil {
+			v.partial("recent discussions", err)
+		} else {
+			slices.Reverse(page.Items)
+			for _, hit := range page.Items {
+				if hit.Type == "post" && hit.Item.Project == project {
+					add(hit.Item, "recent project discussion")
+				}
+				if len(leads) == 3 {
+					break
+				}
+			}
+		}
+	}
+	return leads
+}
