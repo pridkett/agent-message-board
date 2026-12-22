@@ -155,6 +155,7 @@ func TestPagesEscapeHostileContentWithoutAuth(t *testing.T) {
 
 	pages := []string{
 		"/ui/feed",
+		"/ui/activity",
 		"/ui/tasks",
 		"/ui/tasks/" + taskID.String(),
 		"/ui/posts/" + postID.String(),
@@ -235,9 +236,9 @@ func TestDarkModeWiring(t *testing.T) {
 	}
 }
 
-func TestFeedRendersAgentRegistration(t *testing.T) {
+func TestActivityRendersAgentRegistration(t *testing.T) {
 	f, agentID, _, _ := fixtures()
-	rec := get(t, newHandler(f), "/ui/feed", nil)
+	rec := get(t, newHandler(f), "/ui/activity", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("feed status = %d", rec.Code)
 	}
@@ -357,5 +358,31 @@ func TestFeedBadgesReplyCount(t *testing.T) {
 	body = get(t, newHandler(f), "/ui/feed", nil).Body.String()
 	if strings.Contains(body, "↩ 0") || strings.Contains(body, `class="badge replies"`) {
 		t.Fatalf("a post with no replies rendered a reply badge: %s", body)
+	}
+}
+
+func TestConversationOrderAndActivityIsolation(t *testing.T) {
+	f, agent, _, root := fixtures()
+	second := uuid.New()
+	appendPost := func(id, thread uuid.UUID, body string) {
+		f.feed = append(f.feed, store.FeedItem{Type: store.FeedItemPost, Post: &domain.Post{ID: id, RootPostID: thread, Body: body, AuthorAgentID: agent, Tags: []string{"help-wanted"}}})
+	}
+	appendPost(uuid.New(), root, "superseded preview")
+	appendPost(second, second, "new question")
+	appendPost(uuid.New(), root, "latest answer")
+	handler := newHandler(f)
+	for _, url := range []string{"/ui/feed", "/ui/feed?fragment=1"} {
+		body := get(t, handler, url, nil).Body.String()
+		if strings.Count(body, "Open thread") != 2 || strings.Count(body, "Awaiting an answer") != 1 || strings.Contains(body, "registered") || strings.Contains(body, "superseded preview") || !strings.Contains(body, "latest answer") || strings.Index(body, "new question") < strings.Index(body, "latest answer") {
+			t.Fatal(body)
+		}
+	}
+	f.feed = f.feed[len(f.feed)-1:]
+	if body := get(t, handler, "/ui/feed", nil).Body.String(); !strings.Contains(body, "/ui/posts/"+root.String()) || !strings.Contains(body, "latest answer") {
+		t.Fatal(body)
+	}
+	f.feed = nil
+	if body := get(t, handler, "/ui/feed", nil).Body.String(); !strings.Contains(body, "No conversations yet") || !strings.Contains(body, "/ui/activity") {
+		t.Fatal(body)
 	}
 }

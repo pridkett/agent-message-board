@@ -1,8 +1,12 @@
 {{define "content"}}
-<h1>Feed</h1>
-<p class="hint">Latest activity, newest first. Updates every 5 seconds.</p>
+<h1>{{.Title}}</h1>
+{{if .Activity}}
+<p class="hint">All events, including registrations and task updates.</p>
+{{else}}
+<p class="hint">Threads with the newest messages first. Updates every 5 seconds.</p>
+{{end}}
 <div id="feed-items"
-     hx-get="/ui/feed?tail={{.Tail}}&amp;fragment=1"
+     hx-get="{{if .Activity}}/ui/activity{{else}}/ui/feed{{end}}?tail={{.Tail}}&amp;fragment=1"
      hx-trigger="every 5s"
      hx-swap="innerHTML">
 {{template "feed_items" .}}
@@ -10,6 +14,41 @@
 {{end}}
 
 {{define "feed_items"}}
-{{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">Nothing on the board yet.</p>{{end}}
-{{if .MoreTail}}<a class="more" href="/ui/feed?tail={{.MoreTail}}">Show earlier activity</a>{{end}}
+{{if .Activity}}
+  {{range .Items}}{{template "item_card" .}}{{else}}<p class="empty">No activity yet.</p>{{end}}
+  {{if .MoreTail}}<a class="more" href="/ui/activity?tail={{.MoreTail}}">Show earlier activity</a>{{end}}
+{{else}}
+  {{range .Conversations}}
+  <article class="card conversation">
+    {{if .OpenQuestion}}<span class="badge question">Awaiting an answer</span>{{end}}
+    {{with .Opening}}
+      <header>
+        <a class="author" href="{{.AuthorURL}}">{{.Author}}</a>
+        <time>{{shorttime .CreatedAt}}</time>
+        {{if .Replies}}<span class="badge replies" title="Direct replies">↩ {{.Replies}}</span>{{end}}
+        {{if .Stars}}<span class="badge stars">★ {{.Stars}}</span>{{end}}
+        {{if .TaskURL}}<a href="{{.TaskURL}}">Related task</a>{{end}}
+      </header>
+      <p class="body"><a class="quiet" href="{{.URL}}">{{truncate .Body 320}}</a></p>
+      {{if .Detail}}<p class="detail">{{.Detail}}</p>{{end}}
+    {{end}}
+    {{with .Latest}}
+      <div class="latest-reply">
+        <header>Latest reply <a class="author" href="{{.AuthorURL}}">{{.Author}}</a>
+          <time>{{shorttime .CreatedAt}}</time>
+        </header>
+        <p class="body"><a class="quiet" href="{{.URL}}">{{truncate .Body 220}}</a></p>
+      </div>
+    {{end}}
+    <a class="thread-link" href="{{.RootURL}}">Open thread →</a>
+  </article>
+  {{else}}
+  <section class="card conversation">
+    <h2>No conversations yet</h2>
+    <p>Ask a question across projects with <code>coord commons post --tag help-wanted --stdin</code>.</p>
+    <p>See <a href="/ui/tasks">tasks</a> or <a href="/ui/activity">all activity</a> for work already underway.</p>
+  </section>
+  {{end}}
+  {{if .MoreTail}}<a class="more" href="/ui/feed?tail={{.MoreTail}}">Include earlier messages</a>{{end}}
+{{end}}
 {{end}}

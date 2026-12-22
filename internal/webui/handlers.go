@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -24,11 +25,20 @@ const (
 
 // --- feed ---
 
+type conversation struct {
+	RootURL      string
+	Opening      *itemView
+	Latest       *itemView
+	OpenQuestion bool
+}
+
 type feedData struct {
-	Title    string
-	Items    []itemView
-	Tail     int
-	MoreTail int // 0 when the tail cap is reached
+	Activity      bool
+	Conversations []conversation
+	Title         string
+	Items         []itemView
+	Tail          int
+	MoreTail      int // 0 when the tail cap is reached
 }
 
 // handleFeed renders the newest MoreTail…Tail feed items, newest first. The
@@ -49,7 +59,13 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	// applies — but it is stated here because /ui is the one caller that could
 	// easily be switched to the forward path, where filtering would violate
 	// ADR 0005 I-2.
+	activity := r.URL.Path == "/ui/activity"
+	var types []store.FeedItemType
+	if !activity {
+		types = []store.FeedItemType{store.FeedItemPost}
+	}
 	page, err := s.feed.ListFeed(r.Context(), store.FeedListOptions{
+		Types:           types,
 		Tail:            tail,
 		Grace:           s.grace,
 		Cursor:          store.Cursor{Stream: "feed"},
@@ -60,15 +76,53 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names := s.resolver()
-	items := make([]itemView, 0, len(page.Items))
-	for i := len(page.Items) - 1; i >= 0; i-- { // newest first
-		items = append(items, s.feedItemView(r.Context(), names, page.Items[i]))
+	data := feedData{Title: "Conversations", Tail: tail, Activity: activity}
+	if activity {
+		data.Title = "Activity"
+		for i := len(page.Items) - 1; i >= 0; i-- {
+			data.Items = append(data.Items, s.feedItemView(r.Context(), names, page.Items[i]))
+		}
+	} else {
+		data.Conversations = s.groupConversations(r.Context(), names, page.Items)
 	}
-	data := feedData{Title: "Feed", Items: items, Tail: tail}
-	if len(items) == tail && tail < maxPageSize {
+	if len(page.Items) == tail && tail < maxPageSize {
 		data.MoreTail = min(tail*2, maxPageSize)
 	}
 	s.render(w, r, "feed.html", "feed_items", data)
+}
+
+// The tail is oldest first. Walk backwards so the last reply orders the
+// thread, and keep its opening when present in this window. Avoid one
+// database query per missing root on every five-second refresh.
+func (s *Server) groupConversations(ctx context.Context, names *nameResolver, items []store.FeedItem) []conversation {
+	var result []conversation
+	index := map[uuid.UUID]int{}
+	for i := len(items) - 1; i >= 0; i-- {
+		post := items[i].Post
+		if post == nil || post.Archived {
+			continue
+		}
+		root := post.RootPostID
+		if root == uuid.Nil {
+			root = post.ID
+		}
+		n, ok := index[root]
+		if !ok {
+			n = len(result)
+			index[root] = n
+			result = append(result, conversation{RootURL: "/ui/posts/" + root.String()})
+		}
+		c := &result[n]
+		if post.ID == root {
+			v := s.postView(ctx, names, *post, 0)
+			c.Opening = &v
+			c.OpenQuestion = post.ReplyCount == 0 && c.Latest == nil && slices.Contains(post.Tags, "help-wanted")
+		} else if c.Latest == nil {
+			v := s.postView(ctx, names, *post, 0)
+			c.Latest = &v
+		}
+	}
+	return result
 }
 
 // --- tasks ---

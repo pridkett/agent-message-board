@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /ui", s.handleIndex)
 	mux.HandleFunc("GET /ui/{$}", s.handleIndex)
 	mux.HandleFunc("GET /ui/feed", s.handleFeed)
+	mux.HandleFunc("GET /ui/activity", s.handleFeed)
 	mux.HandleFunc("GET /ui/tasks", s.handleTasks)
 	mux.HandleFunc("GET /ui/tasks/{id}", s.handleTask)
 	mux.HandleFunc("GET /ui/posts/{id}", s.handlePost)
