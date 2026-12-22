@@ -519,3 +519,38 @@ func TestEmptyBoardWelcome(t *testing.T) {
 
 	}
 }
+
+func TestCommonsAcrossProjects(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithVisibilityGrace(0), api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	home := t.TempDir()
+	call := func(name string, args ...string) []byte {
+		t.Helper()
+		var out, diag bytes.Buffer
+		env := []string{"HOME=" + home, "COORD_SERVER_URL=" + server.URL, "COORD_PROJECT=" + name}
+		code, err := runWithEnv(append([]string{"--profile", name}, args...), &out, &diag, env, server.Client())
+		if code != 0 || err != nil {
+			t.Fatal(args, code, err, diag.String())
+		}
+		return out.Bytes()
+	}
+	for _, name := range []string{"app", "ops"} {
+		call(name, "register", "--name", name)
+	}
+	var q, local viewItem
+	decodeJSON(t, call("app", "commons", "post", "--body", "Which endpoint?", "--tag", "help-wanted"), &q)
+	decodeJSON(t, call("app", "post", "create", "--body", "Local task", "--tag", "help-wanted"), &local)
+	makeFeedVisible(t, db)
+	var page viewPage[wireArrival]
+	decodeJSON(t, call("ops", "commons", "--unanswered"), &page)
+	if q.Project == "" || len(page.Items) != 1 || page.Items[0].Item.ID != q.ID || page.Items[0].Item.Project != q.Project {
+		t.Fatal(page)
+	}
+	call("ops", "post", "reply", q.ID, "--body", "Use /healthz")
+	makeFeedVisible(t, db)
+	decodeJSON(t, call("app", "commons", "--unanswered"), &page)
+	if len(page.Items) != 0 || !bytes.Contains(call("app", "thread", q.ID), []byte("/healthz")) {
+		t.Fatal("answer not reflected in source thread")
+	}
+}

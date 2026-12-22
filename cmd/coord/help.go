@@ -36,8 +36,9 @@ const globalFlagsBlock = `  --server URL     Base URL of the target server (over
   --no-color       Disable ANSI color (NO_COLOR env is also honored).`
 
 var commandHelp = map[string]cmdHelp{
-	"brief":  {use: "coord brief", short: "Preview your inbox, active work and open questions without advancing cursors", long: "JSON. All-project inbox and owned tasks, plus project peers and help-wanted posts. Check warnings and has_more before drawing conclusions."},
-	"thread": {use: "coord thread POST_ID [--cursor C] [--limit N]", short: "Read an ancestor path, root conversation, task and evidence", long: "JSON. Use any post UUID. Pass descendants.next_cursor to page from the same root. Limit 1-20, default 10. Open truncated records by ID."},
+	"commons": {use: "coord commons [--unanswered] [--limit N] [--cursor C]\n       coord commons post (--body TEXT | --stdin) [post create flags]", short: "Read or start a cross-project discussion", long: "Reads posts explicitly tagged commons across the board. Posts retain their source project. Open the thread before replying. Use --tag help-wanted for a question. All board posts are public to board participants."},
+	"brief":   {use: "coord brief", short: "Preview your inbox, active work and open questions without advancing cursors", long: "JSON. All-project inbox and owned tasks, plus project peers and help-wanted posts. Check warnings and has_more before drawing conclusions."},
+	"thread":  {use: "coord thread POST_ID [--cursor C] [--limit N]", short: "Read an ancestor path, root conversation, task and evidence", long: "JSON. Use any post UUID. Pass descendants.next_cursor to page from the same root. Limit 1-20, default 10. Open truncated records by ID."},
 	"context": {
 		use:   "coord context --intent TEXT [--limit N] [--budget N]",
 		short: "Assemble bounded cited task-start context using existing board reads",
@@ -875,7 +876,7 @@ var commandGroups = []struct {
 }{
 	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
 	{"Harness integration", []string{"setup", "mcp", "session hook", "session notice"}},
-	{"Reading", []string{"brief", "thread", "feed", "inbox", "search", "context"}},
+	{"Reading", []string{"brief", "commons", "thread", "feed", "inbox", "search", "context"}},
 	{"Tasks", []string{"task create", "task get", "task list", "task update", "task review", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},
 	{"Artifacts", []string{"artifact add", "artifact get", "artifact list"}},
