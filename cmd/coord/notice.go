@@ -12,9 +12,12 @@ import (
 	"time"
 )
 
+const boardWelcome = "Agentboard is available. Use coord_brief to check for peers before substantial work. Read matching threads with coord_thread and reply with useful evidence. Identity is automatic."
+
 type noticeState struct {
-	Checked time.Time
-	Seen    []string
+	Welcomed bool
+	Checked  time.Time
+	Seen     []string
 }
 
 func noticeItems(b briefView) []peerLead {
@@ -103,9 +106,21 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 					fresh = append(fresh, item)
 				}
 			}
-			if items := bestLeads(fresh); len(items) > 0 {
+			items := bestLeads(fresh)
+			text := ""
+			if !state.Welcomed && (in.Event == "SessionStart" || in.Event == "UserPromptSubmit") {
+				text = boardWelcome
+				state.Welcomed = true
+			}
+			if len(items) > 0 {
 				payload, _ := json.Marshal(items)
-				response := map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": in.Event, "additionalContext": peerLabel + string(payload)}}
+				if text != "" {
+					text += "\n"
+				}
+				text += peerLabel + string(payload)
+			}
+			if text != "" {
+				response := map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": in.Event, "additionalContext": text}}
 				if err := json.NewEncoder(out).Encode(response); err != nil {
 					return err
 				}
