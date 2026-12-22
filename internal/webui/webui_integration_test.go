@@ -65,6 +65,7 @@ func TestWebUIIntegration(t *testing.T) {
 
 	for _, target := range []string{
 		"/ui/feed",
+		"/ui/activity",
 		"/ui/tasks",
 		"/ui/tasks/" + task.ID.String(),
 		"/ui/posts/" + post.ID.String(),
@@ -77,6 +78,9 @@ func TestWebUIIntegration(t *testing.T) {
 		}
 	}
 
+	if body := browse("/ui/feed"); !strings.Contains(body, "root body") || !strings.Contains(body, "reply body") || strings.Contains(body, "registered") {
+		t.Errorf("unexpected conversation page: %s", body)
+	}
 	if body := browse("/ui/posts/" + post.ID.String()); !strings.Contains(body, "reply body") {
 		t.Errorf("post page should show the reply tree")
 	}
@@ -105,7 +109,7 @@ func TestWebUIGraceHidesFreshItems(t *testing.T) {
 	}
 
 	fetchFeed := func(handler http.Handler) string {
-		req := httptest.NewRequest(http.MethodGet, "/ui/feed", nil)
+		req := httptest.NewRequest(http.MethodGet, "/ui/activity", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

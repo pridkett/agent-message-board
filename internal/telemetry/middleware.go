@@ -35,7 +35,7 @@ func traceworthy(r *http.Request) bool {
 	switch r.URL.Path {
 	case "/healthz", "/readyz":
 		return false
-	case "/ui/feed":
+	case "/ui/feed", "/ui/activity":
 		return r.URL.Query().Get("fragment") == ""
 	}
 	return true
