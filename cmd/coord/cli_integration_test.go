@@ -461,7 +461,11 @@ func TestNoticeCooldownAndIsolation(t *testing.T) {
 	}{{"a", "SessionStart", false}, {"b", "SessionStart", true}, {"b", "PostToolUse", false}, {"c", "UserPromptSubmit", true}, {"c", "Stop", false}} {
 		sessionHookStdin = strings.NewReader(`{"session_id":"test","hook_event_name":"` + tc.event + `","prompt":"unrelated and private"}`)
 		var out bytes.Buffer
-		code, err := runWithEnv([]string{"--profile", tc.name, "session", "notice", "--harness", "codex"}, &out, io.Discard, env, server.Client())
+		harness := "codex"
+		if tc.name == "c" {
+			harness = "opencode"
+		}
+		code, err := runWithEnv([]string{"--profile", tc.name, "session", "notice", "--harness", harness}, &out, io.Discard, env, server.Client())
 		if err != nil || code != 0 || tc.want != strings.Contains(out.String(), "Which cursor scope?") || strings.Contains(out.String(), "private") || (!tc.want && out.Len() > 0) {
 			t.Fatal(tc, err, out.String())
 		}

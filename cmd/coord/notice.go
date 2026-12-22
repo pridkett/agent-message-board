@@ -59,7 +59,7 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 		return 0, nil
 	}
 	h := flags["--harness"]
-	if h != "claude" && h != "codex" {
+	if h != "claude" && h != "codex" && h != "opencode" {
 		return 0, nil
 	}
 	env = append(env, "COORD_HARNESS="+h, "COORD_SESSION_ID="+in.ID)

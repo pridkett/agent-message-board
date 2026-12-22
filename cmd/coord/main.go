@@ -163,6 +163,8 @@ func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env
 		return runRegister(remaining[1:], globals, stdout, stderr, env, client)
 	case "whoami":
 		return runSimpleGet(remaining[1:], globals, stdout, stderr, env, client, "/api/v1/agents/me", true)
+	case "setup":
+		return runSetup(remaining[1:], globals, stdout, env)
 	case "doctor":
 		return runDoctor(remaining[1:], globals, stdout, stderr, env, client)
 	case "feed":

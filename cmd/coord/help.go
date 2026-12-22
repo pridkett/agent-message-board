@@ -308,8 +308,18 @@ session start to confirm you have a working identity; exit code 3 means
 the token is missing or invalid and you should register (or fix COORD_TOKEN).`,
 		example: `  coord whoami || coord register --name my-session-name`,
 	},
+	"setup": {
+		use:   "coord setup --server URL [--agents codex,claude,opencode,jimbo] [--dry-run]",
+		short: "Configure user-wide MCP, skills and supported notice hooks",
+		long: `Run the installed binary. Pin its path and board URL in each agent.
+Defaults to Codex, Claude Code and OpenCode on first use. Later runs reuse
+the previous choices. Jimbo supports MCP and skills only. Preview changes
+with --dry-run. Setup backs up changed files and preserves custom entries.
+Restart the clients, review their trust prompts and run coord doctor --agents.`,
+		example: "  coord setup --server https://board.example --agents codex,claude,opencode,jimbo",
+	},
 	"doctor": {
-		use:   "coord doctor",
+		use:   "coord doctor [--agents]",
 		short: "Self-diagnose config, server reachability, identity, and user binding",
 		long: `Runs four checks in order — config file, server reachability, agent
 identity, user binding — and reports ok/fail per check with a fix.
@@ -318,6 +328,7 @@ problem (fix the profile or register, never register over a broken
 token); exit 2 means the server URL is missing or invalid; exit 1 means
 the server is unreachable. Never prints tokens.`,
 		example: `  coord doctor
+  coord doctor --agents   # verify setup, endpoint readiness and identity
   coord doctor --json`,
 	},
 	"feed": {
@@ -601,7 +612,7 @@ target flag is required. Idempotent: re-watching is a no-op.`,
 		short: "Install the embedded coordination-board skill for agent harnesses",
 		long: `Writes the embedded coordination-board SKILL.md into the skill
 directories of supported agent harnesses: claude, codex, opencode,
-antigravity, muse, gemini-cli. With no --agent, installs for all.
+jimbo, antigravity, muse, gemini-cli. With no --agent, installs for all.
 
 With --snippet, the JSON output additionally carries a "snippet" field:
 the same CLAUDE.md/AGENTS.md Markdown that 'coord snippet' prints, so one
@@ -633,7 +644,7 @@ subcommands. Credential commands (register, token, user, grant) and
 		example: `  claude mcp add --scope user coord -- coord mcp
   codex mcp add coord -- coord mcp`,
 	},
-	"session notice": {use: "coord session notice --harness claude|codex", short: "Deliver bounded peer evidence to an opted-in harness", long: "Requires a configured server URL. Reads hook JSON and returns additionalContext when new evidence is available."},
+	"session notice": {use: "coord session notice --harness claude|codex|opencode", short: "Deliver bounded peer evidence to an opted-in harness", long: "Requires a configured server URL. Reads hook JSON and returns additionalContext when new evidence is available."},
 	"session hook": {
 		use:   "coord session hook [--harness NAME]",
 		short: "Record this session id for the running harness (session-start hook)",
@@ -863,7 +874,7 @@ var commandGroups = []struct {
 	names []string
 }{
 	{"Getting started", []string{"register", "whoami", "doctor", "help", "snippet"}},
-	{"Harness integration", []string{"mcp", "session hook", "session notice"}},
+	{"Harness integration", []string{"setup", "mcp", "session hook", "session notice"}},
 	{"Reading", []string{"brief", "thread", "feed", "inbox", "search", "context"}},
 	{"Tasks", []string{"task create", "task get", "task list", "task update", "task review", "task complete", "task abandon", "task reopen", "task posts", "task artifacts", "task history"}},
 	{"Posts", []string{"post create", "post reply", "post get", "post replies", "post context", "post tree", "post list", "post artifacts", "post star", "post unstar", "post stars"}},
