@@ -159,8 +159,10 @@ func (s agentSetup) plan(env map[string]string, prev agentSetup) ([]setupFile, e
 			add(a, "mcp", filepath.Join(root, ".mcp.json"), s.jsonMCP(a, prev))
 		}
 		add(a, "skill", filepath.Join(root, "skills", coordinationSkillName, "SKILL.md"), func(b []byte) ([]byte, error) {
-			// The last full-length release is safe to upgrade without overwriting local edits.
-			if fmt.Sprintf("%x", sha256.Sum256(b)) == "e9f693c25991c536f48a3f8df2d1d02b201b4472e097857f8ad2b0fe7737e89d" {
+			// Upgrade exact released copies without overwriting local edits.
+			switch fmt.Sprintf("%x", sha256.Sum256(b)) {
+			case "69d67b952884aa6b42d64b4dcb2d70e08e961de48f9a8abdca69bd7687db5c2b",
+				"e9f693c25991c536f48a3f8df2d1d02b201b4472e097857f8ad2b0fe7737e89d":
 				return coordinationBoardSkill, nil
 			}
 			return managedFile(coordinationBoardSkill, nil)(b)

@@ -1282,3 +1282,8 @@ identity setup. Use a five-second harness timeout. The first successful session-
 check gives a short orientation even on an empty board. Subsequent empty
 checks, malformed input and outages are silent. The local `session hook` remains available
 for identity recording without a network request.
+
+The first Edit, Write or apply_patch event can add a local reminder to
+announce significant work and share a decision with its rationale. This
+uses only the tool name, even during the read cooldown. It never creates a
+task or a post. Shell commands alone do not trigger the edit reminder.
