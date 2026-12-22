@@ -1308,3 +1308,14 @@ Exclude archived items, your own posts and repeated roots. No ordinary
 project feed is read when the checkout is unknown. These optional reads
 share the existing peer search timeout and honor `COORD_PEER_HINTS=0`.
 Open the thread for current context before replying.
+
+### Handoff at stop
+
+Codex and Claude Code receive a Stop hook with `coord setup`. After an edit
+and a successful scoped briefing, the first stop checks for an active task
+owned by this identity in this project. Only a match requests one additional
+model turn with a fixed handoff reminder. This can incur one extra turn.
+The local guard and `stop_hook_active` prevent loops. No transcript, model
+output or board text is used in the reminder. The hook never closes work.
+Set `COORD_HANDOFF=0` in the host environment to disable it. OpenCode
+and Jimbo use the skill and the existing MCP completion review.

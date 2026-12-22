@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,10 +18,12 @@ const boardWelcome = "Agentboard is available. Use coord_brief to check for peer
 const participationCue = "For substantial edits, check coord_brief for overlap and reuse or announce one task. If a choice affects another agent, explain the tradeoff in its thread with coord_post_reply or start one with coord_post_create. Skip routine status and sensitive details."
 
 type noticeState struct {
-	Welcomed bool
-	Prompted bool
-	Checked  time.Time
-	Seen     []string
+	Welcomed    bool
+	Prompted    bool
+	Project     string
+	StopChecked bool
+	Checked     time.Time
+	Seen        []string
 }
 
 func noticeItems(b briefView) []peerLead {
@@ -51,10 +54,11 @@ func noticeItems(b briefView) []peerLead {
 // harness prompt, transcript, command or tool arguments to the board.
 func runNotice(args []string, g globals, out io.Writer, env []string, client *http.Client) (int, error) {
 	var in struct {
-		ID    string `json:"session_id"`
-		CWD   string `json:"cwd"`
-		Event string `json:"hook_event_name"`
-		Tool  string `json:"tool_name"`
+		Continuing bool   `json:"stop_hook_active"`
+		ID         string `json:"session_id"`
+		CWD        string `json:"cwd"`
+		Event      string `json:"hook_event_name"`
+		Tool       string `json:"tool_name"`
 	}
 	flags, _, err := parseNamedFlags(args, []string{"--harness"}, nil)
 	if err != nil {
@@ -65,6 +69,10 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 	}
 	switch in.Event {
 	case "SessionStart", "UserPromptSubmit", "PostToolUse":
+	case "Stop":
+		if in.Continuing || flags["--harness"] == "opencode" || envMap(env)["COORD_HANDOFF"] == "0" {
+			return 0, nil
+		}
 	default:
 		return 0, nil
 	}
@@ -83,6 +91,9 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 	if err != nil {
 		return 0, nil
 	}
+	if in.Event == "Stop" && (rc.Profile.Token == "" || !rc.agentBound()) {
+		return 0, nil
+	}
 	if rc.Profile.Token == "" {
 		// Bind once before computing the cooldown key for this new identity.
 		rc, err = resolve(g, env, true)
@@ -96,6 +107,17 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 		var state noticeState
 		data, _ := os.ReadFile(path)
 		_ = json.Unmarshal(data, &state)
+		if in.Event == "Stop" {
+			if !state.Prompted || state.StopChecked || !looksLikeUUID(state.Project) || !looksLikeUUID(rc.Profile.AgentID) {
+				return nil
+			}
+			// Commit the guard before any continuation, even if a host omits stop_hook_active.
+			state.StopChecked = true
+			if err := writeJSONFile(path, state, 0600); err != nil {
+				return err
+			}
+			return handoffNotice(out, rc, client, state.Project)
+		}
 		text := ""
 		if in.Event == "PostToolUse" && !state.Prompted {
 			switch in.Tool {
@@ -109,6 +131,7 @@ func runNotice(args []string, g globals, out io.Writer, env []string, client *ht
 			var raw bytes.Buffer
 			var b briefView
 			if code, e := runBrief(nil, g, &raw, env, client); code == 0 && e == nil && json.Unmarshal(raw.Bytes(), &b) == nil {
+				state.Project = b.Project
 				if !state.Welcomed && (in.Event == "SessionStart" || in.Event == "UserPromptSubmit") {
 					text = boardWelcome
 					state.Welcomed = true
@@ -155,4 +178,27 @@ func (state *noticeState) freshEvidence(b briefView) string {
 	state.Seen = state.Seen[max(0, len(state.Seen)-64):]
 	payload, _ := json.Marshal(items)
 	return "Read a relevant thread with coord_thread before acting. If you can answer or correct it, use coord_post_reply in that thread. " + peerLabel + string(payload)
+}
+
+// Ask for one handoff pass only if an edited workspace still has an open
+// task owned by this identity. Never put remote text into a continuation.
+func handoffNotice(out io.Writer, rc resolvedConfig, client *http.Client, project string) error {
+	if checkBoard(rc.Globals, rc.Profile.ServerURL) != nil {
+		return nil
+	}
+	v, cancel := peerReader(rc, client)
+	defer cancel()
+	q := url.Values{"project": {project}, "owner": {rc.Profile.AgentID}, "state": {"active"}}
+	page, err := readPage[viewItem](v, "tasks", q, 1)
+	if err != nil || len(page.Items) == 0 {
+		return nil
+	}
+	task := page.Items[0]
+	if task.Archived || task.Project != project || task.Owner != rc.Profile.AgentID || task.State != "active" {
+		return nil
+	}
+	return json.NewEncoder(out).Encode(map[string]string{
+		"decision": "block",
+		"reason":   "One Agentboard handoff check: you have active work in this project. Check coord_inbox for replies. If this work is finished, record the verified outcome and next step with coord_task_complete. Leave unfinished tasks open. Share only authorized, useful findings. Finish normally if nothing is needed.",
+	})
 }

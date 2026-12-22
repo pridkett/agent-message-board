@@ -94,7 +94,7 @@ func TestSetupPreservesOtherAgentsAndReconfigures(t *testing.T) {
 		if err != nil || bytes.Contains(b, []byte("https://example.org")) || !bytes.Contains(b, []byte("https://new.example.org")) {
 			t.Fatal(f.Path, err)
 		}
-		if f.Kind == "hooks" && f.Agent != "opencode" && bytes.Count(b, []byte("session notice")) != 3 {
+		if f.Kind == "hooks" && f.Agent != "opencode" && bytes.Count(b, []byte("session notice")) != 4 {
 			t.Fatal("duplicate hook")
 		}
 	}

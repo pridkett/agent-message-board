@@ -563,3 +563,48 @@ func TestCommonsAcrossProjects(t *testing.T) {
 		t.Fatal("answer not reflected in source thread")
 	}
 }
+
+func TestStopOnlyContinuesOnceForOwnedWork(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL, "COORD_PROJECT=handoffs"}
+	old := sessionHookStdin
+	t.Cleanup(func() { sessionHookStdin = old })
+	for _, h := range []string{"codex", "claude"} {
+		call := func(args ...string) string {
+			t.Helper()
+			var out bytes.Buffer
+			code, err := runWithEnv(append([]string{"--profile", h}, args...), &out, io.Discard, env, server.Client())
+			if code != 0 || err != nil {
+				t.Fatal(code, err)
+			}
+			return out.String()
+		}
+		hook := func(id, event, active string) string {
+			sessionHookStdin = strings.NewReader(`{"session_id":"` + id + `","hook_event_name":"` + event + `","tool_name":"Edit","stop_hook_active":` + active + `,"last_assistant_message":"private transcript"}`)
+			return call("session", "notice", "--harness", h)
+		}
+		call("register", "--name", h)
+		var task viewItem
+		decodeJSON(t, []byte(call("task", "create", "--title", "private title")), &task)
+		makeFeedVisible(t, db)
+		hook("one", "SessionStart", "false")
+		if hook("one", "Stop", "false") != "" {
+			t.Fatal("read-only session continued")
+		}
+		hook("one", "PostToolUse", "false")
+		if hook("one", "Stop", "true") != "" {
+			t.Fatal("recursive stop")
+		}
+		got := hook("one", "Stop", "false")
+		if !strings.Contains(got, `"decision":"block"`) || strings.Contains(got, "private") || hook("one", "Stop", "false") != "" {
+			t.Fatal(got)
+		}
+		call("task", "complete", task.ID, "--summary", "verified")
+		hook("two", "PostToolUse", "false")
+		if hook("two", "Stop", "false") != "" {
+			t.Fatal("completed task continued")
+		}
+	}
+}

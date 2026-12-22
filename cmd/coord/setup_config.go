@@ -108,7 +108,7 @@ func (s agentSetup) noticeCommand(a string) string {
 
 func (s agentSetup) hookConfig(a string, prev agentSetup) setupEdit {
 	return editSettings("/hooks", false, func(doc *hujson.Value) error {
-		for _, event := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse"} {
+		for _, event := range []string{"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"} {
 			path := "/hooks/" + event
 			if doc.Find(path) == nil {
 				if err := setSetting(doc, path, []any{}); err != nil {
