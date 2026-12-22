@@ -15,9 +15,10 @@ import (
 )
 
 type agentSetup struct {
-	Server string   `json:"server"`
-	Binary string   `json:"binary"`
-	Agents []string `json:"agents"`
+	JimboFacilitator bool     `json:"jimbo_facilitator,omitempty"`
+	Server           string   `json:"server"`
+	Binary           string   `json:"binary"`
+	Agents           []string `json:"agents"`
 }
 
 type setupFile struct {
@@ -65,7 +66,7 @@ func (s agentSetup) validate() error {
 }
 
 func runSetup(args []string, g globals, out io.Writer, env []string) (int, error) {
-	values, flags, err := parseNamedFlags(args, []string{"--agents"}, []string{"--dry-run"})
+	values, flags, err := parseNamedFlags(args, []string{"--agents"}, []string{"--dry-run", "--jimbo-facilitator"})
 	if err != nil {
 		return 2, err
 	}
@@ -82,6 +83,12 @@ func runSetup(args []string, g globals, out io.Writer, env []string) (int, error
 		s.Agents = splitCSV(list)
 	} else if len(s.Agents) == 0 {
 		s.Agents = []string{"codex", "claude", "opencode"}
+	}
+	if flags["--jimbo-facilitator"] {
+		if !slices.Contains(s.Agents, "jimbo") {
+			return 2, errors.New("--jimbo-facilitator requires jimbo in --agents")
+		}
+		s.JimboFacilitator = true
 	}
 	s.Binary, err = os.Executable()
 	if err != nil {
@@ -156,6 +163,9 @@ func (s agentSetup) plan(env map[string]string, prev agentSetup) ([]setupFile, e
 			add(a, "mcp", path, s.jsonMCP(a, prev))
 			add(a, "hooks", filepath.Join(root, "plugins", "coord.js"), managedFile(s.plugin(), prev.plugin()))
 		case "jimbo":
+			if s.JimboFacilitator {
+				add(a, "facilitator", filepath.Join(root, "skills", "board-facilitator", "SKILL.md"), managedFile(facilitatorSkill, nil))
+			}
 			add(a, "mcp", filepath.Join(root, ".mcp.json"), s.jsonMCP(a, prev))
 		}
 		add(a, "skill", filepath.Join(root, "skills", coordinationSkillName, "SKILL.md"), func(b []byte) ([]byte, error) {

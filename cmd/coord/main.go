@@ -177,11 +177,14 @@ func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env
 		if len(remaining) > 1 && remaining[1] == "post" {
 			return runPost(append([]string{"create", "--tag", "commons"}, remaining[2:]...), globals, stdout, stderr, env, client)
 		}
-		values, flags, err := parseNamedFlags(remaining[1:], []string{"--cursor", "--limit"}, []string{"--unanswered"})
+		values, flags, err := parseNamedFlags(remaining[1:], []string{"--cursor", "--limit"}, []string{"--unanswered", "--questions"})
 		if err != nil {
 			return 2, err
 		}
 		search := []string{"--tag", "commons", "--type", "post"}
+		if flags["--questions"] {
+			search = append(search, "--tag", "help-wanted")
+		}
 		for _, key := range []string{"--cursor", "--limit"} {
 			if value, ok := values[key]; ok {
 				search = append(search, key, value)

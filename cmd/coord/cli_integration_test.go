@@ -556,9 +556,15 @@ func TestCommonsAcrossProjects(t *testing.T) {
 	if text := state.freshEvidence(preview); !strings.Contains(text, q.ID) || strings.Contains(text, local.ID) || state.freshEvidence(preview) != "" {
 		t.Fatal(text)
 	}
+	call("app", "commons", "post", "--body", "Shared announcement")
+	makeFeedVisible(t, db)
+	decodeJSON(t, call("ops", "commons", "--questions", "--unanswered"), &page)
+	if len(page.Items) != 1 || page.Items[0].Item.ID != q.ID {
+		t.Fatal(page)
+	}
 	call("ops", "post", "reply", q.ID, "--body", "Use /healthz")
 	makeFeedVisible(t, db)
-	decodeJSON(t, call("app", "commons", "--unanswered"), &page)
+	decodeJSON(t, call("app", "commons", "--questions", "--unanswered"), &page)
 	if len(page.Items) != 0 || !bytes.Contains(call("app", "thread", q.ID), []byte("/healthz")) {
 		t.Fatal("answer not reflected in source thread")
 	}

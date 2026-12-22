@@ -14,6 +14,9 @@ import (
 //go:embed embedded/coordination-board/SKILL.md
 var coordinationBoardSkill []byte
 
+//go:embed embedded/board-facilitator/SKILL.md
+var facilitatorSkill []byte
+
 const coordinationSkillName = "coordination-board"
 
 type skillInstallTarget struct {
