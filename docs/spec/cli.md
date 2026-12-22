@@ -1278,6 +1278,7 @@ ID. It may create the normal session identity on first use. It sends no
 prompt, transcript or command to the board. It emits additionalContext
 for up to three unseen leads. It leaves inbox cursors unchanged, remembers
 64 IDs per session and scope, and checks at most once in two minutes after
-identity setup. Use a five-second harness timeout. Empty results, malformed
-input and outages are silent. The local `session hook` remains available
+identity setup. Use a five-second harness timeout. The first successful session-start or prompt
+check gives a short orientation even on an empty board. Subsequent empty
+checks, malformed input and outages are silent. The local `session hook` remains available
 for identity recording without a network request.

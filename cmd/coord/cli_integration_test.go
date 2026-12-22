@@ -466,8 +466,44 @@ func TestNoticeCooldownAndIsolation(t *testing.T) {
 			harness = "opencode"
 		}
 		code, err := runWithEnv([]string{"--profile", tc.name, "session", "notice", "--harness", harness}, &out, io.Discard, env, server.Client())
-		if err != nil || code != 0 || tc.want != strings.Contains(out.String(), "Which cursor scope?") || strings.Contains(out.String(), "private") || (!tc.want && out.Len() > 0) {
+		welcome := tc.event == "SessionStart" || tc.event == "UserPromptSubmit"
+		if err != nil || code != 0 || tc.want != strings.Contains(out.String(), "Which cursor scope?") || strings.Contains(out.String(), "private") || welcome != strings.Contains(out.String(), boardWelcome) || (!welcome && !tc.want && out.Len() > 0) {
 			t.Fatal(tc, err, out.String())
+		}
+	}
+}
+
+func TestEmptyBoardWelcome(t *testing.T) {
+	db := testIntegrationStore(t)
+	server := httptest.NewServer(api.New(db, db, db, db, db, db, db, api.WithProjects(db)).Handler())
+	t.Cleanup(server.Close)
+	env := []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=" + server.URL}
+	old := sessionHookStdin
+	t.Cleanup(func() { sessionHookStdin = old })
+	for _, h := range []string{"codex", "claude", "opencode"} {
+		event := "SessionStart"
+		if h == "opencode" {
+			event = "UserPromptSubmit"
+		}
+		for i := 0; i < 2; i++ {
+			sessionHookStdin = strings.NewReader(`{"session_id":"empty","hook_event_name":"` + event + `","prompt":"private"}`)
+			var out bytes.Buffer
+			code, err := runWithEnv([]string{"session", "notice", "--harness", h}, &out, io.Discard, env, server.Client())
+			if code != 0 || err != nil {
+				t.Fatal(code, err)
+			}
+			if i == 0 {
+				var notice struct {
+					Output struct {
+						Text string `json:"additionalContext"`
+					} `json:"hookSpecificOutput"`
+				}
+				if json.Unmarshal(out.Bytes(), &notice) != nil || notice.Output.Text != boardWelcome {
+					t.Fatal(out.String())
+				}
+			} else if out.Len() != 0 {
+				t.Fatal("duplicate orientation")
+			}
 		}
 	}
 }
