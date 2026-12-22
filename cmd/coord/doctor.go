@@ -29,18 +29,31 @@ type doctorCheck struct {
 // token); exit 2 means the invocation or server URL is wrong; exit 1 means
 // the server is unreachable or answered unexpectedly.
 func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string, client *http.Client) (int, error) {
-	if len(args) != 0 {
-		return 2, errors.New("error: doctor takes no arguments")
+	agents := len(args) == 1 && args[0] == "--agents"
+	if !agents && len(args) != 0 {
+		return 2, errors.New("usage: coord doctor [--agents]")
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
 	envs := envMap(env)
+	checks := []doctorCheck{}
+	if agents {
+		var err error
+		checks, err = agentChecks(&g, envs)
+		if err != nil {
+			return 2, err
+		}
+		// In a plain terminal, simulate a new stdio client without minting an identity.
+		if detectedHarnessSession(envs) == "" && harnessPID(envs) == 0 && g.Profile == "" {
+			env = append(env, "COORD_HARNESS=mcp", "COORD_HARNESS_PID="+fmt.Sprint(os.Getpid()))
+			envs = envMap(env)
+		}
+	}
 	probe := g
 	probe.Retries = 1
 	probe.Timeout = 10 * time.Second
 
-	checks := []doctorCheck{}
 	failClass := 0 // worst exit class seen: 2 > 3 > 1 in severity order below
 	fail := func(class int) {
 		// Credential problems (3) outrank transport problems (1): a down
@@ -51,6 +64,11 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		}
 	}
 
+	for _, c := range checks {
+		if !c.OK && !c.Warning {
+			fail(1)
+		}
+	}
 	// 1. Config file.
 	cfg, cfgErr := readConfig(g.Config)
 	_, auto := automaticRunFor(g, cfg, envs)
@@ -66,12 +84,14 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 		tools = append(tools, tool.Name)
 	}
 	checks = append(checks, doctorCheck{Name: "build", OK: true, Detail: buildVersion() + " " + strings.Join(tools, ", ")}, doctorCheck{Name: "continuity", OK: true, Detail: continuity})
-	for _, scope := range []string{"global", "project"} {
-		targets, _ := resolveSkillInstallTargets(skillInstallOptions{agents: []string{"all"}, scope: scope}, envs)
-		for _, target := range targets {
-			status, _, err := installCoordinationSkill(target.Path, true, false)
-			if err != nil || status == "would-conflict" {
-				checks = append(checks, doctorCheck{Name: "skill", Warning: true, Detail: target.Agent + " " + scope + " differs or is unreadable", Reason: "skill_mismatch", Next: "Review local changes before refreshing the skill."})
+	if !agents {
+		for _, scope := range []string{"global", "project"} {
+			targets, _ := resolveSkillInstallTargets(skillInstallOptions{agents: []string{"all"}, scope: scope}, envs)
+			for _, target := range targets {
+				status, _, err := installCoordinationSkill(target.Path, true, false)
+				if err != nil || status == "would-conflict" {
+					checks = append(checks, doctorCheck{Name: "skill", Warning: true, Detail: target.Agent + " " + scope + " differs or is unreadable", Reason: "skill_mismatch", Next: "Review local changes before refreshing the skill."})
+				}
 			}
 		}
 	}
@@ -123,6 +143,13 @@ func runDoctor(args []string, g globals, stdout, stderr io.Writer, env []string,
 			fail(1)
 		} else {
 			serverUp = true
+			if agents {
+				ready := readiness(probe, rc.Profile.ServerURL)
+				if !ready.OK {
+					fail(1)
+				}
+				checks = append(checks, ready)
+			}
 			checks = append(checks, doctorCheck{Name: "server", OK: true, Detail: dest + " agent-message-board v1"})
 		}
 	}

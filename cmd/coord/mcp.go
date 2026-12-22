@@ -334,7 +334,7 @@ func mcpTools() []mcpTool {
 // over the protocol stream. None is reachable through MCP (ADR 0028 I-13).
 var mcpDeniedCommands = map[string]bool{
 	"register": true, "token": true, "user": true, "grant": true,
-	"mcp": true, "session": true, "skill": true, "snippet": true,
+	"mcp": true, "session": true, "skill": true, "setup": true, "snippet": true,
 }
 
 var mcpDeniedFlags = map[string]bool{
@@ -501,7 +501,6 @@ func mcpGenericArgs(args []string) ([]string, error) {
 	if len(args) == 0 {
 		return nil, errors.New("args is required, e.g. [\"task\",\"list\"]")
 	}
-	command := ""
 	for i, arg := range args {
 		flag, _, _ := strings.Cut(arg, "=")
 		if mcpDeniedFlags[flag] {
@@ -510,10 +509,16 @@ func mcpGenericArgs(args []string) ([]string, error) {
 		if arg == "-" || (strings.HasSuffix(flag, "-file") && i+1 < len(args) && args[i+1] == "-") {
 			return nil, errors.New("reading from stdin is not available through MCP; pass the text inline")
 		}
-		if command == "" && !strings.HasPrefix(arg, "-") {
-			command = arg
-		}
 	}
+	// Apply the same option parsing as dispatch, including global flag values.
+	_, remaining, err := parseGlobals(args, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(remaining) == 0 {
+		return nil, errors.New("a command is required")
+	}
+	command := remaining[0]
 	if mcpDeniedCommands[command] {
 		return nil, fmt.Errorf("'coord %s' is not available through MCP: credentials are managed automatically and never exposed to the session", command)
 	}

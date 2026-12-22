@@ -498,6 +498,7 @@ func TestSkillInstallDryRunDefaultsToAllGlobalTargets(t *testing.T) {
 		"claude":      filepath.Join(home, ".claude", "skills", coordinationSkillName, "SKILL.md"),
 		"codex":       filepath.Join(home, ".codex", "skills", coordinationSkillName, "SKILL.md"),
 		"gemini-cli":  filepath.Join(home, ".gemini", "skills", coordinationSkillName, "SKILL.md"),
+		"jimbo":       filepath.Join(home, ".config", "jimbo", "skills", coordinationSkillName, "SKILL.md"),
 		"muse":        filepath.Join(home, ".muse", "skills", coordinationSkillName, "SKILL.md"),
 		"opencode":    filepath.Join(home, ".config", "opencode", "skills", coordinationSkillName, "SKILL.md"),
 	}

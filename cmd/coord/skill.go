@@ -32,6 +32,7 @@ type skillInstallSpec struct {
 
 var skillInstallSpecs = []skillInstallSpec{
 	{Agent: "codex", GlobalRoot: ".codex/skills", ProjectRoot: ".codex/skills"},
+	{Agent: "jimbo", GlobalRoot: ".config/jimbo/skills", ProjectRoot: ".jimbo/skills"},
 	{Agent: "opencode", GlobalRoot: ".config/opencode/skills", ProjectRoot: ".opencode/skills"},
 	{Agent: "claude", GlobalRoot: ".claude/skills", ProjectRoot: ".claude/skills"},
 	{Agent: "antigravity", GlobalRoot: ".gemini/config/skills", ProjectRoot: ".agents/skills"},
@@ -151,6 +152,10 @@ func resolveSkillInstallTargets(opts skillInstallOptions, env map[string]string)
 			return nil, fmt.Errorf("error: unsupported agent %q; supported agents: %s", agent, strings.Join(supportedSkillInstallAgents(), ", "))
 		}
 		root := spec.GlobalRoot
+		switch agent {
+		case "jimbo", "opencode", "codex", "claude":
+			root = filepath.Join(agentRoot(agent, env), "skills")
+		}
 		if opts.scope == "project" {
 			root = spec.ProjectRoot
 		}
