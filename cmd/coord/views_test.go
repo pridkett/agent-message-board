@@ -33,7 +33,15 @@ func TestBriefBudgetAndPartialRead(t *testing.T) {
 				t.Fatal("inbox narrowed")
 			}
 			return fakeHTTPResponse(200, `{"items":[{"type":"post","post":{"id":"1","root_post_id":"1"},"reasons":["mention"]},{"type":"post","post":{"id":"2","root_post_id":"1"},"reasons":["reply"]}],"next_cursor":"x"}`), nil
+		case "/api/v1/feed":
+			if q.Get("project") != id || q.Get("type") != "post" || q.Get("tail") != "6" {
+				t.Fatal(q)
+			}
+			return fakeHTTPResponse(200, `{"items":[],"next_cursor":"end"}`), nil
 		case "/api/v1/search":
+			if q.Get("tag") == "commons" && !q.Has("project") {
+				return fakeHTTPResponse(200, `{"items":[],"next_cursor":"end"}`), nil
+			}
 			if q.Get("project") != id || q.Get("tag") != "help-wanted" || q.Get("unanswered") != "true" {
 				t.Fatal(q)
 			}
@@ -45,7 +53,7 @@ func TestBriefBudgetAndPartialRead(t *testing.T) {
 	var out bytes.Buffer
 	code, err := runWithEnv([]string{"brief", "--project", id}, &out, &out, []string{"HOME=" + t.TempDir(), "COORD_SERVER_URL=http://test", "COORD_TOKEN=test"}, client)
 	var b briefView
-	if code != 0 || err != nil || json.Unmarshal(out.Bytes(), &b) != nil || reads != 5 || len(b.Warnings) != 1 || strings.Contains(out.String(), "untrusted detail") {
+	if code != 0 || err != nil || json.Unmarshal(out.Bytes(), &b) != nil || reads != 7 || len(b.Warnings) != 1 || strings.Contains(out.String(), "untrusted detail") {
 		t.Fatal(code, err, reads, out.String())
 	}
 	if !b.Peers.More || len(b.Peers.Items) != 1 || !b.Peers.Items[0].Truncated || len([]rune(b.Peers.Items[0].Title)) != 300 || len(b.Inbox.Items) != 1 || len(b.Inbox.Items[0].Events) != 2 {

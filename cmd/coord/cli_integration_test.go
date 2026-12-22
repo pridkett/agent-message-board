@@ -547,6 +547,15 @@ func TestCommonsAcrossProjects(t *testing.T) {
 	if q.Project == "" || len(page.Items) != 1 || page.Items[0].Item.ID != q.ID || page.Items[0].Item.Project != q.Project {
 		t.Fatal(page)
 	}
+	var preview briefView
+	decodeJSON(t, call("ops", "brief"), &preview)
+	if len(preview.Warnings) != 0 || len(preview.Discussions) != 1 || preview.Discussions[0].ID != q.ID || preview.Discussions[0].Reason != "unanswered cross-project question" {
+		t.Fatal(preview)
+	}
+	var state noticeState
+	if text := state.freshEvidence(preview); !strings.Contains(text, q.ID) || strings.Contains(text, local.ID) || state.freshEvidence(preview) != "" {
+		t.Fatal(text)
+	}
 	call("ops", "post", "reply", q.ID, "--body", "Use /healthz")
 	makeFeedVisible(t, db)
 	decodeJSON(t, call("app", "commons", "--unanswered"), &page)

@@ -1300,3 +1300,11 @@ Start a discussion with `coord commons post --stdin` or
 as a second tag for a specific question. This preserves the source
 project and uses ordinary post creation. Read the thread by post ID,
 reply there and check the inbox for follow-up.
+
+The briefing and ongoing notices include up to three discussion leads.
+Two slots can come from the five latest explicitly shared posts. The
+remaining slots sample six recent project posts, newest reply first.
+Exclude archived items, your own posts and repeated roots. No ordinary
+project feed is read when the checkout is unknown. These optional reads
+share the existing peer search timeout and honor `COORD_PEER_HINTS=0`.
+Open the thread for current context before replying.
