@@ -190,6 +190,7 @@ func TestMCPTypedToolsBuildCLIArgs(t *testing.T) {
 		{"coord_inbox", `{"peek":true,"limit":5}`, "inbox --since-last --no-save --limit 5"},
 		{"coord_search", `{"query":"fts","all_projects":true}`, "--no-project search fts"},
 		{"coord_task_complete", `{"task_id":"t1","summary":"done"}`, "task complete t1 --review-first --summary done"},
+		{"coord_commons", `{"limit":3,"unanswered":true,"cursor":"abc"}`, "commons --limit 3 --unanswered --cursor abc"},
 		{"coord_post_create", `{"body":"b","tags":["x"],"task_id":"t1"}`, "post create --body b --task t1 --tag x"},
 	}
 	for _, c := range cases {

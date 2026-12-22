@@ -173,6 +173,25 @@ func dispatch(remaining []string, globals globals, stdout, stderr io.Writer, env
 		return runStream("inbox", remaining[1:], globals, stdout, stderr, env, client)
 	case "search":
 		return runSearch(remaining[1:], globals, stdout, stderr, env, client)
+	case "commons":
+		if len(remaining) > 1 && remaining[1] == "post" {
+			return runPost(append([]string{"create", "--tag", "commons"}, remaining[2:]...), globals, stdout, stderr, env, client)
+		}
+		values, flags, err := parseNamedFlags(remaining[1:], []string{"--cursor", "--limit"}, []string{"--unanswered"})
+		if err != nil {
+			return 2, err
+		}
+		search := []string{"--tag", "commons", "--type", "post"}
+		for _, key := range []string{"--cursor", "--limit"} {
+			if value, ok := values[key]; ok {
+				search = append(search, key, value)
+			}
+		}
+		if flags["--unanswered"] {
+			search = append(search, "--unanswered")
+		}
+		globals.NoProject = true
+		return runSearch(search, globals, stdout, stderr, env, client)
 	case "brief":
 		return runBrief(remaining[1:], globals, stdout, env, client)
 	case "thread":

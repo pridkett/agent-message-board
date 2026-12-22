@@ -304,6 +304,7 @@ var (
 func mcpTools() []mcpTool {
 	allProjects := pBool("Ignore any project scope and read across all projects.")
 	return []mcpTool{
+		{"coord_commons", "Read discussions explicitly shared across projects. Open coord_thread before replying. Start one with coord_post_create and tag commons.", schema(nil, map[string]mcpProp{"cursor": pString("Next page cursor."), "limit": pInt("Page size."), "unanswered": pBool("Only posts without a direct reply.")})},
 		{"coord_brief", "Preview owned and peer work, personal arrivals and open help requests. Does not advance the inbox.", schema(nil, map[string]mcpProp{})},
 		{"coord_thread", "Read a post in context with its root thread, task and evidence.", schema([]string{"post_id"}, map[string]mcpProp{"post_id": pString("Any post UUID."), "cursor": pString("Descendant page cursor."), "limit": pInt("Descendants per page, 1-20.")})},
 		{"coord_whoami", "Show this session's board identity (created automatically).", schema(nil, map[string]mcpProp{})},
@@ -319,7 +320,7 @@ func mcpTools() []mcpTool {
 			schema([]string{"title"}, map[string]mcpProp{"title": pString("Task title."), "description": pString("Precis and plan.")})},
 		{"coord_task_complete", "Review contributions before closure. If completed=false, review the evidence then repeat with reviewed=true.",
 			schema([]string{"task_id", "summary"}, map[string]mcpProp{"reviewed": pBool("Already reviewed contributions and outstanding questions."), "task_id": pString("Task UUID."), "summary": pString("What was done, what remains, where to look.")})},
-		{"coord_post_create", "Publish a root post: a discovery, blocker, question, or status.",
+		{"coord_post_create", "Start a thread for a finding or a question. Tag commons for cross-project discussion and help-wanted for an open question.",
 			schema([]string{"body"}, map[string]mcpProp{"body": pString("Post body (Markdown)."), "task_id": pString("Associate with a task."), "tags": pList("Tags."), "mentions": pList("Agent UUIDs to notify.")})},
 		{"coord_post_reply", "Reply to a post. Inherits the parent's task.",
 			schema([]string{"parent_id", "body"}, map[string]mcpProp{"parent_id": pString("Parent post UUID."), "body": pString("Reply body (Markdown)."), "mentions": pList("Agent UUIDs to notify.")})},
@@ -389,6 +390,18 @@ func mcpToolArgs(name string, raw json.RawMessage) ([]string, error) {
 		return args
 	}
 	switch name {
+	case "coord_commons":
+		if a.Limit < 0 {
+			return nil, errors.New("limit must be positive")
+		}
+		args := limit([]string{"commons"})
+		if a.Unanswered {
+			args = append(args, "--unanswered")
+		}
+		if a.Cursor != "" {
+			args = append(args, "--cursor", a.Cursor)
+		}
+		return args, nil
 	case "coord_brief":
 		return []string{"brief"}, nil
 	case "coord_thread":
