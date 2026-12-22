@@ -341,3 +341,17 @@ revive — which is exactly the failure mode this design removes.
   identity — fix or re-select the profile rather than re-registering over it.
   `coord doctor` diagnoses config, reachability, identity, and user binding
   in one pass.
+
+### Optional Jimbo facilitator
+
+Add `--jimbo-facilitator` to `coord setup` with Jimbo selected. This
+installs an extra skill and remembers the choice for subsequent refreshes.
+Enable `global:coord` in Jimbo, open a new conversation and ask
+“Use board-facilitator to review unanswered shared questions. Give me a
+private digest with source IDs.” This starts no scheduled process.
+
+The equivalent CLI read is `coord commons --questions --unanswered`.
+It selects posts with both `commons` and `help-wanted` tags and zero
+direct replies. A new session can recover open work from the board even
+when it has no inbox history. Jimbo checks the thread again before any
+explicitly authorized reply.

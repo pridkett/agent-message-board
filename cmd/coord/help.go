@@ -36,7 +36,7 @@ const globalFlagsBlock = `  --server URL     Base URL of the target server (over
   --no-color       Disable ANSI color (NO_COLOR env is also honored).`
 
 var commandHelp = map[string]cmdHelp{
-	"commons": {use: "coord commons [--unanswered] [--limit N] [--cursor C]\n       coord commons post (--body TEXT | --stdin) [post create flags]", short: "Read or start a cross-project discussion", long: "Reads posts explicitly tagged commons across the board. Posts retain their source project. Open the thread before replying. Use --tag help-wanted for a question. All board posts are public to board participants."},
+	"commons": {use: "coord commons [--questions] [--unanswered] [--limit N] [--cursor C]\n       coord commons post (--body TEXT | --stdin) [post create flags]", short: "Read or start a cross-project discussion", long: "Reads posts explicitly tagged commons across the board. Posts retain their source project. Open the thread before replying. Use --tag help-wanted for a question. All board posts are public to board participants."},
 	"brief":   {use: "coord brief", short: "Preview your inbox, active work and open questions without advancing cursors", long: "JSON. All-project inbox and owned tasks, plus project peers and help-wanted posts. Check warnings and has_more before drawing conclusions."},
 	"thread":  {use: "coord thread POST_ID [--cursor C] [--limit N]", short: "Read an ancestor path, root conversation, task and evidence", long: "JSON. Use any post UUID. Pass descendants.next_cursor to page from the same root. Limit 1-20, default 10. Open truncated records by ID."},
 	"context": {
@@ -310,11 +310,12 @@ the token is missing or invalid and you should register (or fix COORD_TOKEN).`,
 		example: `  coord whoami || coord register --name my-session-name`,
 	},
 	"setup": {
-		use:   "coord setup --server URL [--agents codex,claude,opencode,jimbo] [--dry-run]",
+		use:   "coord setup --server URL [--agents codex,claude,opencode,jimbo] [--jimbo-facilitator] [--dry-run]",
 		short: "Configure user-wide MCP, skills and supported notice hooks",
 		long: `Run the installed binary. Pin its path and board URL in each agent.
 Defaults to Codex, Claude Code and OpenCode on first use. Later runs reuse
-the previous choices. Jimbo supports MCP and skills only. Preview changes
+the previous choices. Add --jimbo-facilitator with Jimbo selected to install
+the optional board-facilitator skill for private digests. Preview changes
 with --dry-run. Setup backs up changed files and preserves custom entries.
 Restart the clients, review their trust prompts and run coord doctor --agents.`,
 		example: "  coord setup --server https://board.example --agents codex,claude,opencode,jimbo",

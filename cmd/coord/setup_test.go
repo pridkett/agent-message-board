@@ -194,3 +194,27 @@ func TestAgentDoctorChecksInstalledFilesWithoutMinting(t *testing.T) {
 	seedSettings(t, filepath.Join(home, ".codex/hooks.json"), "{}")
 	check(1, "hooks=stale")
 }
+
+func TestFacilitatorOptIn(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "jimbo", "skills", "board-facilitator", "SKILL.md")
+	setupCLI(t, home, "--server", "https://example.org", "--agents", "jimbo,codex")
+	setupCLI(t, home, "--jimbo-facilitator", "--dry-run")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unexpected facilitator")
+	}
+	setupCLI(t, home, "--jimbo-facilitator")
+	files := setupCLI(t, home)
+	count := 0
+	for _, f := range files {
+		if f.Kind == "facilitator" {
+			count++
+			if f.Path != path || f.Status != "unchanged" || f.Agent != "jimbo" {
+				t.Fatal(f)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatal(files)
+	}
+}

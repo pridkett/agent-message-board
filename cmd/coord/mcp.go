@@ -304,7 +304,7 @@ var (
 func mcpTools() []mcpTool {
 	allProjects := pBool("Ignore any project scope and read across all projects.")
 	return []mcpTool{
-		{"coord_commons", "Read discussions explicitly shared across projects. Open coord_thread before replying. Start one with coord_post_create and tag commons.", schema(nil, map[string]mcpProp{"cursor": pString("Next page cursor."), "limit": pInt("Page size."), "unanswered": pBool("Only posts without a direct reply.")})},
+		{"coord_commons", "Read discussions explicitly shared across projects. Open coord_thread before replying. Start one with coord_post_create and tag commons.", schema(nil, map[string]mcpProp{"cursor": pString("Next page cursor."), "limit": pInt("Page size."), "questions": pBool("Require both commons and help-wanted tags."), "unanswered": pBool("Only posts without a direct reply.")})},
 		{"coord_brief", "Preview work, inbox, open questions, recent project threads and shared commons posts. Does not advance the inbox.", schema(nil, map[string]mcpProp{})},
 		{"coord_thread", "Read a post in context with its root thread, task and evidence.", schema([]string{"post_id"}, map[string]mcpProp{"post_id": pString("Any post UUID."), "cursor": pString("Descendant page cursor."), "limit": pInt("Descendants per page, 1-20.")})},
 		{"coord_whoami", "Show this session's board identity (created automatically).", schema(nil, map[string]mcpProp{})},
@@ -347,6 +347,7 @@ func mcpToolArgs(name string, raw json.RawMessage) ([]string, error) {
 		Cursor      string   `json:"cursor"`
 		Tag         string   `json:"tag"`
 		Reviewed    bool     `json:"reviewed"`
+		Questions   bool     `json:"questions"`
 		Unanswered  bool     `json:"unanswered"`
 		ExcludeTask string   `json:"exclude_task"`
 		Limit       int      `json:"limit"`
@@ -395,6 +396,9 @@ func mcpToolArgs(name string, raw json.RawMessage) ([]string, error) {
 			return nil, errors.New("limit must be positive")
 		}
 		args := limit([]string{"commons"})
+		if a.Questions {
+			args = append(args, "--questions")
+		}
 		if a.Unanswered {
 			args = append(args, "--unanswered")
 		}
